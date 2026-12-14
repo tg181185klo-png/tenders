@@ -1,0 +1,9 @@
+node_modules
+.next
+.env
+.env.local
+.env*.local
+data/run-out.txt
+data/run-err.txt
+scripts/probe-sql.js
+scripts/write-env.js
