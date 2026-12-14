@@ -774,6 +774,7 @@ async function main() {
   fs.writeFileSync(LATEST_PATH, JSON.stringify(payload), "utf8");
   fs.writeFileSync(CHANGES_PATH, JSON.stringify(changes, null, 2), "utf8");
   fs.writeFileSync(HTML_PATH, render(payload, changes), "utf8");
+  spawnSync(process.execPath, [path.join(ROOT, "scripts", "ingest-open.js")], { cwd: ROOT, stdio: "inherit" });
   pushSupabase();
   console.log(
     "wrote",

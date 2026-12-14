@@ -1,53 +1,61 @@
 :root {
   color-scheme: light;
   --ink: #1c2430;
-  --muted: #5c6b7a;
-  --line: #d7dee6;
-  --paper: #f4f7f5;
+  --muted: #5d6b78;
+  --line: #e1e6eb;
+  --paper: #f6f7f8;
   --open: #0f6b4c;
-  --done: #6b4a12;
+  --done: #6d5420;
 }
 * { box-sizing: border-box; }
-body {
-  margin: 0;
-  font-family: Sylfaen, "Segoe UI", sans-serif;
-  color: var(--ink);
-  background: var(--paper);
-}
-header { padding: 28px 28px 8px; }
-h1 { margin: 0 0 6px; font-size: 28px; letter-spacing: -0.02em; }
-.sub { color: var(--muted); margin: 0; }
-.stats { display: flex; gap: 12px; flex-wrap: wrap; padding: 12px 28px 0; }
-.stat { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; min-width: 120px; }
-.stat b { display: block; font-size: 22px; }
-.stat span { color: var(--muted); font-size: 13px; }
-.tools {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding: 16px 28px;
-  position: sticky;
-  top: 0;
-  background: rgba(244, 247, 245, 0.94);
-  z-index: 2;
-}
-button, input { font: inherit; }
-button {
+body { margin: 0; font-family: Sylfaen, "Segoe UI", sans-serif; color: var(--ink); background: var(--paper); }
+header { display: flex; justify-content: space-between; gap: 16px; align-items: center; padding: 14px 16px 0; }
+h1 { margin: 0; font-size: 22px; }
+header p { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+header > button, .close {
   border: 1px solid var(--line);
   background: #fff;
-  border-radius: 999px;
-  padding: 7px 12px;
+  border-radius: 8px;
+  padding: 8px 12px;
   cursor: pointer;
 }
-button.on { background: var(--ink); color: #fff; border-color: var(--ink); }
-input { border: 1px solid var(--line); border-radius: 999px; padding: 8px 14px; min-width: 240px; }
-.wrap { padding: 0 16px 40px; overflow: auto; }
-table { width: 100%; border-collapse: collapse; background: #fff; min-width: 1100px; }
-th, td { border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; padding: 10px 8px; font-size: 14px; }
-th { font-size: 12px; color: var(--muted); position: sticky; top: 58px; background: #fff; }
+.tools { display: flex; gap: 8px; align-items: center; padding: 10px 16px; position: sticky; top: 0; background: var(--paper); z-index: 2; }
+.tools input { flex: 1; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font: inherit; }
+.tools button, th button { border: 0; background: transparent; font: inherit; cursor: pointer; color: inherit; }
+.tools button { border: 1px solid var(--line); background: #fff; border-radius: 999px; padding: 6px 10px; }
+.tools button.on { background: var(--ink); color: #fff; }
+.count { color: var(--muted); font-size: 13px; }
+.layout { display: flex; align-items: flex-start; gap: 0; }
+.wrap { flex: 1; overflow: auto; max-height: calc(100vh - 108px); padding: 0 8px 16px; }
+table { width: 100%; border-collapse: collapse; background: #fff; table-layout: fixed; font-size: 12px; }
+col { width: 11.11%; }
+th, td { border-bottom: 1px solid var(--line); text-align: left; padding: 5px 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+th { position: sticky; top: 0; background: #fbfcfd; font-weight: 600; }
+th button.sort { width: 100%; text-align: left; padding: 0; font-weight: 600; }
+th button.on { color: #0b5cab; }
+tr { cursor: pointer; }
+tr:hover, tr.picked { background: #f3f7fb; }
 a { color: #0b5cab; }
-.muted { color: var(--muted); font-size: 12px; margin-top: 3px; }
-.pill { display: inline-block; border-radius: 999px; padding: 2px 8px; font-size: 12px; }
+.pill { border-radius: 999px; padding: 1px 6px; }
 .pill.open { background: #e5f6ee; color: var(--open); }
 .pill.done { background: #f8efdc; color: var(--done); }
-.bids { min-width: 220px; line-height: 1.45; }
+aside {
+  width: 340px;
+  flex: none;
+  max-height: calc(100vh - 108px);
+  overflow: auto;
+  background: #fff;
+  border-left: 1px solid var(--line);
+  padding: 12px 14px 24px;
+}
+aside h2 { font-size: 16px; margin: 8px 0; white-space: normal; }
+aside h3 { font-size: 13px; margin: 14px 0 6px; }
+aside p, aside li, aside dd { font-size: 13px; white-space: normal; }
+aside dl { display: grid; grid-template-columns: 110px 1fr; gap: 4px 8px; margin: 0; }
+aside dt { color: var(--muted); }
+aside dd { margin: 0; }
+.desc { white-space: pre-wrap; }
+@media (max-width: 900px) {
+  .layout { display: block; }
+  aside { width: auto; max-height: none; border-left: 0; border-top: 1px solid var(--line); }
+}
