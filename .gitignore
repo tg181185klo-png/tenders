@@ -1,5 +1,6 @@
 node_modules
 .next
+.vercel
 .env
 .env.local
 .env*.local
@@ -7,3 +8,5 @@ data/run-out.txt
 data/run-err.txt
 scripts/probe-sql.js
 scripts/write-env.js
+.vercel
+.env*
