@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+import { haystackOf } from "../lib/search.js";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const envPath = path.join(root, ".env.local");
@@ -26,31 +27,6 @@ function dateOf(value) {
 function amountOf(value) {
   const number = Number(String(value || "").replace(/[^\d.]/g, ""));
   return Number.isFinite(number) ? number : null;
-}
-
-function haystackOf(tender) {
-  return [
-    tender.title,
-    tender.number,
-    tender.id,
-    tender.source,
-    tender.kind,
-    tender.status,
-    tender.buyer,
-    tender.buyerCode,
-    tender.amount,
-    tender.cpv,
-    tender.description,
-    tender.announced,
-    tender.deadline,
-    tender.participantsNote,
-    ...(tender.themes || []),
-    ...(tender.bids || []).flatMap((bid) => [bid.name, bid.code, bid.phone, bid.email, bid.lastAmount]),
-    ...(tender.winners || []).flatMap((winner) => [winner.name, winner.code, winner.phone, winner.email, winner.address, winner.amount]),
-  ]
-    .filter(Boolean)
-    .join(" ")
-    .toLowerCase();
 }
 
 export async function pushTenders(payload) {

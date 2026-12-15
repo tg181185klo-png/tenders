@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import { haystackOf, matches, normalize } from "../../../lib/search.js";
 
 export const dynamic = "force-dynamic";
 
@@ -24,28 +25,14 @@ function parseAmount(value) {
   return Number.isFinite(number) ? number : 0;
 }
 
+const haystacks = new WeakMap();
+
 function textOf(tender) {
-  return [
-    tender.title,
-    tender.number,
-    tender.id,
-    tender.source,
-    tender.kind,
-    tender.status,
-    tender.buyer,
-    tender.buyerCode,
-    tender.amount,
-    tender.cpv,
-    tender.description,
-    tender.announced,
-    tender.deadline,
-    tender.participantsNote,
-    ...(tender.themes || []),
-    ...(tender.bids || []).flatMap((bid) => [bid.name, bid.code, bid.phone, bid.email, bid.lastAmount]),
-    ...(tender.winners || []).flatMap((winner) => [winner.name, winner.code, winner.phone, winner.email, winner.address, winner.amount]),
-  ]
-    .join(" ")
-    .toLowerCase();
+  let hay = haystacks.get(tender);
+  if (hay) return hay;
+  hay = haystackOf(tender);
+  haystacks.set(tender, hay);
+  return hay;
 }
 
 function valueOf(tender, key) {
@@ -156,14 +143,16 @@ async function supabaseRead(request) {
 }
 
 export async function GET(request) {
-  try {
-    const live = await supabaseRead(request);
-    if (live) return live;
-  } catch (err) {
-    console.error(err);
-  }
   const params = new URL(request.url).searchParams;
-  const q = (params.get("q") || "").trim().toLowerCase();
+  const q = normalize(params.get("q") || "");
+  if (!q) {
+    try {
+      const live = await supabaseRead(request);
+      if (live) return live;
+    } catch (err) {
+      console.error(err);
+    }
+  }
   const mode = params.get("mode") || "all";
   const sort = params.get("sort") || "date";
   const dir = params.get("dir") === "asc" ? 1 : -1;
@@ -173,7 +162,7 @@ export async function GET(request) {
   let rows = data.tenders || [];
   if (mode === "open") rows = rows.filter((tender) => tender.ongoing);
   else if (mode === "done") rows = rows.filter((tender) => !tender.ongoing);
-  if (q) rows = rows.filter((tender) => textOf(tender).includes(q));
+  if (q) rows = rows.filter((tender) => matches(textOf(tender), q));
   rows = rows.slice().sort((a, b) => {
     if (sort === "date") return (parseDate(a.announced) - parseDate(b.announced)) * dir;
     if (sort === "amount") return (parseAmount(a.amount) - parseAmount(b.amount)) * dir;
