@@ -17,7 +17,7 @@ const COLUMNS = [
 function cell(tender, key) {
   if (key === "number") return tender.number || tender.id;
   if (key === "source") return tender.source === "etenders.ge" ? "etenders.ge" : "სახელმწიფო";
-  if (key === "theme") return (tender.themes || []).join(", ");
+  if (key === "theme") return tender.description || tender.title || (tender.themes || []).join(", ");
   if (key === "status") return tender.status || "";
   if (key === "date") return tender.announced || "";
   if (key === "buyer") return tender.buyer || "";

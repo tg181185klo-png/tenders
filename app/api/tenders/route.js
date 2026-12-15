@@ -10,8 +10,28 @@ function load() {
   if (!cache) {
     const file = path.join(process.cwd(), "data", "latest.json");
     cache = JSON.parse(fs.readFileSync(file, "utf8"));
+    const subjectsPath = path.join(process.cwd(), "data", "subjects.json");
+    if (fs.existsSync(subjectsPath)) {
+      const subjects = JSON.parse(fs.readFileSync(subjectsPath, "utf8"));
+      for (const tender of cache.tenders || []) {
+        const text = subjects[tender.id];
+        if (text && (!tender.description || tender.description.length < text.length)) tender.description = text;
+      }
+    }
   }
   return cache;
+}
+
+function stemsOf(word) {
+  const stems = [word];
+  const folded = word.replace(/(ებისა|ებში|ებზე|ების|ები|ისა|ის|ით|ზე|ში|სა|ს|ი)$/u, "");
+  if (folded.length >= 4 && folded !== word) stems.push(folded);
+  return stems;
+}
+
+function matches(haystack, query) {
+  const words = query.split(/\s+/).filter((word) => word.length);
+  return words.every((word) => stemsOf(word).some((stem) => haystack.includes(stem)));
 }
 
 function parseDate(value) {
@@ -72,7 +92,11 @@ async function supabaseRead(request) {
   const filters = [];
   if (mode === "open") filters.push("ongoing=eq.true");
   else if (mode === "done") filters.push("ongoing=eq.false");
-  if (q.trim()) filters.push("haystack=ilike.*" + encodeURIComponent(q.trim()) + "*");
+  for (const word of q.trim().split(/\s+/).filter(Boolean)) {
+    const folded = word.replace(/(ებისა|ებში|ებზე|ების|ები|ისა|ის|ით|ზე|ში|სა|ს|ი)$/u, "");
+    const stem = folded.length >= 4 ? folded : word;
+    filters.push("haystack=ilike.*" + encodeURIComponent(stem) + "*");
+  }
   const filter = filters.length ? "&" + filters.join("&") : "";
   const headers = { apikey: key, Authorization: "Bearer " + key, Prefer: "count=exact" };
   async function count(extra) {

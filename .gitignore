@@ -6,6 +6,7 @@ node_modules
 .env*.local
 data/parts
 data/parts-daily
+data/subjects.jsonl
 data/run-out.txt
 data/run-err.txt
 scripts/probe-sql.js
