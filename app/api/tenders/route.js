@@ -61,7 +61,107 @@ function valueOf(tender, key) {
   return "";
 }
 
+const SORTS = {
+  date: "announced_on",
+  amount: "amount_value",
+  number: "number",
+  source: "source",
+  theme: "theme",
+  status: "status",
+  buyer: "buyer",
+  winner: "winner_name",
+};
+
+async function supabaseRead(request) {
+  const base = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  if (!base || !key) return null;
+  const params = new URL(request.url).searchParams;
+  const q = (params.get("q") || "").trim().toLowerCase().replace(/[%,()*]/g, " ");
+  const mode = params.get("mode") || "all";
+  const sort = SORTS[params.get("sort")] || "announced_on";
+  const dir = params.get("dir") === "asc" ? "asc" : "desc";
+  const page = Math.max(1, Number(params.get("page") || 1));
+  const filters = [];
+  if (mode === "open") filters.push("ongoing=eq.true");
+  else if (mode === "done") filters.push("ongoing=eq.false");
+  if (q.trim()) filters.push("haystack=ilike.*" + encodeURIComponent(q.trim()) + "*");
+  const filter = filters.length ? "&" + filters.join("&") : "";
+  const headers = { apikey: key, Authorization: "Bearer " + key, Prefer: "count=exact" };
+  async function count(extra) {
+    const res = await fetch(base + "/rest/v1/tenders?select=id&limit=1" + extra, { headers });
+    if (!res.ok) return null;
+    const total = Number((res.headers.get("content-range") || "").split("/")[1]);
+    return Number.isFinite(total) ? total : null;
+  }
+  const all = await count("");
+  if (all === null) return null;
+  const ongoing = (await count("&ongoing=eq.true")) || 0;
+  const order = "&order=" + sort + "." + dir + ".nullslast";
+  if (params.get("format") === "csv") {
+    const header = ["ნომერი", "საიტი", "თემა", "სტატუსი", "გამოცხადება", "ვადა", "შემსყიდველი", "თანხა", "მონაწილეები", "გამარჯვებული", "ტელეფონი", "ელფოსტა", "ბმული", "კატეგორია"];
+    const lines = [header.join(",")];
+    for (let offset = 0; offset < 100000; offset += 1000) {
+      const res = await fetch(base + "/rest/v1/tenders?select=payload" + filter + order + "&limit=1000&offset=" + offset, { headers });
+      if (!res.ok) return null;
+      const chunk = await res.json();
+      for (const row of chunk) {
+        const tender = row.payload;
+        const winner = (tender.winners || [])[0] || {};
+        lines.push(
+          [
+            tender.number,
+            tender.source,
+            (tender.themes || []).join("; "),
+            tender.status,
+            tender.announced,
+            tender.deadline,
+            tender.buyer,
+            tender.amount,
+            (tender.bids || []).map((bid) => bid.name).join("; ") || tender.participantsNote || "",
+            (tender.winners || []).map((item) => item.name).join("; "),
+            winner.phone || "",
+            winner.email || "",
+            tender.link,
+            tender.cpv || tender.title || "",
+          ]
+            .map((value) => `"${String(value ?? "").replace(/"/g, '""')}"`)
+            .join(",")
+        );
+      }
+      if (chunk.length < 1000) break;
+    }
+    return new Response("\uFEFF" + lines.join("\n"), {
+      headers: {
+        "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": "attachment; filename=tenderebi.csv",
+      },
+    });
+  }
+  const total = await count(filter);
+  const start = (page - 1) * 60;
+  const res = await fetch(base + "/rest/v1/tenders?select=payload,synced_at" + filter + order + "&limit=60&offset=" + start, { headers });
+  if (!res.ok || total === null) return null;
+  const data = await res.json();
+  const updated = data.reduce((latest, row) => (row.synced_at > latest ? row.synced_at : latest), "");
+  return Response.json({
+    total,
+    all,
+    ongoing,
+    updated,
+    page,
+    pages: Math.max(1, Math.ceil(total / 60)),
+    rows: data.map((row) => row.payload),
+  });
+}
+
 export async function GET(request) {
+  try {
+    const live = await supabaseRead(request);
+    if (live) return live;
+  } catch (err) {
+    console.error(err);
+  }
   const params = new URL(request.url).searchParams;
   const q = (params.get("q") || "").trim().toLowerCase();
   const mode = params.get("mode") || "all";

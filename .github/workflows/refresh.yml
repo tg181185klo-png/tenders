@@ -35,3 +35,8 @@ jobs:
             git commit -m "Refresh public tenders"
             git push
           fi
+      - name: Store the archive in Supabase
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: https://ehhjqkrzwouwvdgrzwwh.supabase.co
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: node scripts/sync-supabase.mjs
