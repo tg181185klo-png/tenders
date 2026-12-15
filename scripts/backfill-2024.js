@@ -25,7 +25,7 @@ const FINISHED = new Set([
 
 function chunks() {
   if (DAILY) {
-    const from = process.env.DAILY_FROM || "01.01.2024";
+    const from = process.env.DAILY_FROM || "01.01.2025";
     const till = process.env.DAILY_TILL || TILL;
     return [10, 20, 30, 40, 50, 70, 100, 110, 120, 130, 140].map((status) => ({
       id: "d" + status,
@@ -36,9 +36,9 @@ function chunks() {
   }
   const list = [];
   for (const status of [10, 20, 30, 40, 50, 70, 100, 120, 130]) {
-    list.push({ id: String(status), status, from: "01.01.2024", till: TILL });
+    list.push({ id: String(status), status, from: "01.01.2025", till: TILL });
   }
-  for (const year of [2024, 2025, 2026]) {
+  for (const year of [2025, 2026]) {
     const till = year === 2026 ? TILL : `31.12.${year}`;
     list.push({ id: `110-${year}`, status: 110, from: `01.01.${year}`, till });
   }
@@ -48,7 +48,7 @@ function chunks() {
     ["01.07", "30.09"],
     ["01.10", "31.12"],
   ];
-  for (const year of [2024, 2025, 2026]) {
+  for (const year of [2025, 2026]) {
     for (const [start, end] of quarters) {
       if (year === 2026 && start === "01.10") {
         list.push({ id: `140-${year}-${start}`, status: 140, from: `${start}.${year}`, till: TILL });
@@ -85,7 +85,7 @@ class Jar {
 
 async function request(url, { method = "GET", body, jar } = {}) {
   let last;
-  for (let attempt = 0; attempt < 4; attempt++) {
+  for (let attempt = 0; attempt < 6; attempt++) {
     try {
       const headers = { "User-Agent": UA, Accept: "text/html,*/*" };
       if (jar && jar.header()) headers.Cookie = jar.header();
@@ -151,7 +151,7 @@ function parseSpaList(html) {
   for (const part of html.split(/<tr id="A/).slice(1)) {
     const id = (part.match(/^(\d+)/) || [])[1];
     if (!id) continue;
-    const category = strip((part.match(/class="color-2">([\s\S]*?)<\/span>/) || [])[1]);
+    const category = strip((part.match(/შესყიდვის კატეგორია:\s*<span class="color-2">([\s\S]*?)<\/span>/) || [])[1]);
     const winner = strip((part.match(/გამარჯვებული:\s*([^<]+)/) || [])[1]);
     const participants = (part.match(/მონაწილეთა რაოდენობა\s*-\s*(\d+)/) || [])[1] || "";
     const status = cleanStatus((part.match(/<p class="status">([\s\S]*?)<\/p>/) || [])[1]);
@@ -227,7 +227,7 @@ async function crawlSpa(chunk) {
     html = await request(SPA + "library/controller.php?action=search_app&page=" + page, { jar });
     const rows = parseSpaList(html);
     for (const row of rows) out.write(JSON.stringify(row) + "\n");
-    if (page % 40 === 0) {
+    if (page % 10 === 0) {
       fs.writeFileSync(progressPath, String(page));
       console.log(" ", chunk.id, page + "/" + pager.pages);
     }
@@ -293,10 +293,10 @@ async function crawlEt(kind, pathName) {
     const years = rows.map((row) => yearOf(row.announced)).filter(Boolean);
     const newest = Math.max(...years);
     for (const row of rows) {
-      if (yearOf(row.announced) >= 2024) out.write(JSON.stringify(row) + "\n");
+      if (yearOf(row.announced) >= 2025) out.write(JSON.stringify(row) + "\n");
     }
     if (page % 25 === 0) console.log("et", pathName, page, "newest", newest);
-    if (newest && newest < 2024) break;
+    if (newest && newest < 2025) break;
     const maxPg = Math.max(0, ...[...html.matchAll(/[?&]pg=(\d+)/g)].map((m) => Number(m[1])));
     if (page >= maxPg) break;
   }
@@ -342,15 +342,16 @@ function compile() {
       prev.deadline = prev.deadline || row.deadline;
       prev.buyer = prev.buyer || row.buyer;
       prev.amount = prev.amount || row.amount;
-      prev.title = prev.description ? prev.title : row.title || prev.title;
+      if (row.title && !row.title.startsWith("გამარჯვებული")) prev.title = row.title;
       if (!(prev.winners || []).length && (row.winners || []).length) prev.winners = row.winners;
+      if (row.cpv && !row.cpv.startsWith("გამარჯვებული")) prev.cpv = row.cpv;
       if (!prev.participantsNote) prev.participantsNote = row.participantsNote;
     }
   }
-  const tenders = [...byId.values()];
+  const tenders = [...byId.values()].filter((tender) => yearOf(tender.announced) >= 2025);
   const payload = {
     updated: "15.12.2026 (თბილისი)",
-    from: "01.01.2024",
+    from: "01.01.2025",
     till: TILL,
     tenders,
   };
@@ -361,6 +362,11 @@ function compile() {
 async function main() {
   fs.mkdirSync(PARTS, { recursive: true });
   await pool(chunks(), 8, crawlSpa);
+  const left = chunks().filter((chunk) => !fs.existsSync(path.join(PARTS, chunk.id + ".done")));
+  if (left.length) {
+    console.log("retry", left.map((chunk) => chunk.id).join(" "));
+    await pool(left, 4, crawlSpa);
+  }
   await pool(
     [
       ["შესყიდვა", "search"],

@@ -88,7 +88,7 @@ export default function Board() {
         <div>
           <h1>ტენდერები</h1>
           <p>
-            {data ? `განახლდა ${data.updated}. სულ ${data.all}, ნაჩვენები ${data.total}, მიმდინარე ${data.ongoing}.` : "იტვირთება..."} ძებნა ეძებს ნომერს, შემსყიდველს, კატეგორიას, გამარჯვებულს და აღწერას.
+            {data ? `2025 წლის იანვრიდან. განახლდა ${data.updated}. სულ ${data.all}, ნაჩვენები ${data.total}, მიმდინარე ${data.ongoing}.` : "იტვირთება..."} ძებნა ეძებს ნომერს, შემსყიდველს, კატეგორიას, გამარჯვებულს და სათაურს.
           </p>
         </div>
         <button type="button" onClick={download}>ჩამოტვირთვა CSV</button>
