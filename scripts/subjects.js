@@ -9,7 +9,7 @@ const ROOT = path.join(__dirname, "..");
 const LATEST = path.join(ROOT, "data", "latest.json");
 const JSONL = path.join(ROOT, "data", "subjects.jsonl");
 const OUT = path.join(ROOT, "data", "subjects.json");
-const CAP = 500;
+const CAP = 4000;
 const UA = "Mozilla/5.0";
 
 function strip(html) {
@@ -21,18 +21,34 @@ function strip(html) {
     .trim();
 }
 
-function doneIds() {
-  const ids = new Set();
+function latestTexts() {
+  const map = new Map();
   if (fs.existsSync(OUT)) {
-    for (const id of Object.keys(JSON.parse(fs.readFileSync(OUT, "utf8")))) ids.add(id);
+    for (const [id, text] of Object.entries(JSON.parse(fs.readFileSync(OUT, "utf8")))) map.set(id, text);
   }
-  if (!fs.existsSync(JSONL)) return ids;
+  if (!fs.existsSync(JSONL)) return map;
   for (const line of fs.readFileSync(JSONL, "utf8").split("\n")) {
     if (!line) continue;
     const tab = line.indexOf("\t");
-    if (tab > 0) ids.add(line.slice(0, tab));
+    if (tab > 0) map.set(line.slice(0, tab), line.slice(tab + 1));
+  }
+  return map;
+}
+
+function doneIds() {
+  const ids = new Set();
+  for (const [id, text] of latestTexts()) {
+    if (id.startsWith("spa-") && text.length === 500) continue;
+    ids.add(id);
   }
   return ids;
+}
+
+function etText(html) {
+  const info = strip((html.match(/class="additional-info-text"[^>]*>([\s\S]*?)<span[^>]*>\s*დოკუმენტაცია/) || [])[1]);
+  const files = [...html.matchAll(/href="[^"]*TenderDocsFileHandler[^"]*"[^>]*>([^<]+)<\/a>/g)].map((match) => strip(match[1]));
+  const cpv = [...html.matchAll(/cpvtenders\/\d+\/[^"']*["'][^>]*>(\d+)<\/a>\s*:\s*([^<]+)/g)].map((match) => strip(match[1] + " " + match[2]));
+  return [info.replace(/^დამატებითი ინფორმაცია:\s*/, ""), ...cpv, ...files].filter(Boolean).join(" ").slice(0, CAP);
 }
 
 let writeChain = Promise.resolve();
@@ -85,14 +101,18 @@ async function worker(queue) {
     const id = queue.pop();
     if (!id) return;
     if (used++ % 250 === 0) await request("https://tenders.procurement.gov.ge/public/?lang=ge", jar);
-    const appId = id.slice(4);
     let text = "";
     try {
-      const html = await request(
-        "https://tenders.procurement.gov.ge/public/library/controller.php?action=app_main&app_id=" + appId + "&lang=ge",
-        jar
-      );
-      text = strip((html.match(/class="blabla">([\s\S]*?)<\/div>/) || [])[1]).slice(0, CAP);
+      if (id.startsWith("et-")) {
+        const html = await request("https://etenders.ge/view/" + id.slice(3) + "/", new Jar());
+        text = etText(html);
+      } else {
+        const html = await request(
+          "https://tenders.procurement.gov.ge/public/library/controller.php?action=app_main&app_id=" + id.slice(4) + "&lang=ge",
+          jar
+        );
+        text = strip((html.match(/class="blabla">([\s\S]*?)<\/div>/) || [])[1]).slice(0, CAP);
+      }
     } catch (err) {
       console.log("fail", id, err.message);
       continue;
@@ -104,15 +124,7 @@ async function worker(queue) {
 }
 
 function compile() {
-  const subjects = {};
-  if (!fs.existsSync(JSONL)) return;
-  for (const line of fs.readFileSync(JSONL, "utf8").split("\n")) {
-    if (!line) continue;
-    const tab = line.indexOf("\t");
-    if (tab < 1) continue;
-    const text = line.slice(tab + 1);
-    if (text) subjects[line.slice(0, tab)] = text;
-  }
+  const subjects = Object.fromEntries(latestTexts());
   fs.writeFileSync(OUT, JSON.stringify(subjects));
   const gabion = Object.values(subjects).filter((text) => text.includes("გაბიონ")).length;
   console.log("subjects", Object.keys(subjects).length, "gabion", gabion, "bytes", fs.statSync(OUT).size);
@@ -122,18 +134,16 @@ async function main() {
   const data = JSON.parse(fs.readFileSync(LATEST, "utf8"));
   const seen = doneIds();
   for (const tender of data.tenders) {
-    if (!String(tender.id).startsWith("spa-") || seen.has(tender.id)) continue;
-    if (tender.description && tender.description.length > 40) {
+    if (seen.has(tender.id)) continue;
+    if (tender.description && tender.description.length > 500) {
       await writeLine(tender.id, tender.description.slice(0, CAP));
       seen.add(tender.id);
     }
   }
-  const queue = data.tenders
-    .filter((tender) => String(tender.id).startsWith("spa-") && !seen.has(tender.id) && !(tender.description && tender.description.length > 40))
-    .map((tender) => tender.id);
+  const queue = data.tenders.filter((tender) => !seen.has(tender.id)).map((tender) => tender.id);
   console.log("todo", queue.length, "already", seen.size);
   if (queue.length) {
-    await Promise.all(Array.from({ length: 8 }, () => worker(queue)));
+    await Promise.all(Array.from({ length: 20 }, () => worker(queue)));
   }
   compile();
 }
