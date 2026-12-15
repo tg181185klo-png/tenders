@@ -4,6 +4,8 @@ node_modules
 .env
 .env.local
 .env*.local
+data/parts
+data/parts-daily
 data/run-out.txt
 data/run-err.txt
 scripts/probe-sql.js

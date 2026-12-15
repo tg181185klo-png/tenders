@@ -55,6 +55,9 @@ aside dl { display: grid; grid-template-columns: 110px 1fr; gap: 4px 8px; margin
 aside dt { color: var(--muted); }
 aside dd { margin: 0; }
 .desc { white-space: pre-wrap; }
+.pager { display: flex; gap: 10px; align-items: center; justify-content: center; padding: 10px; background: #fff; }
+.pager button { border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 6px 10px; cursor: pointer; }
+.pager button:disabled { opacity: 0.4; cursor: default; }
 @media (max-width: 900px) {
   .layout { display: block; }
   aside { width: auto; max-height: none; border-left: 0; border-top: 1px solid var(--line); }

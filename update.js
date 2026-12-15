@@ -767,14 +767,27 @@ async function main() {
         to: t.status,
         link: t.link,
       })),
-    removed: previous.filter((t) => !nowIds.has(t.id)).map((t) => ({ id: t.id, title: t.title, status: t.status })),
+    removed: [],
   };
 
-  const payload = { updated: stamp.label, updatedIso: stamp.iso, from: FROM, till: stamp.till, tenders };
+  const byId = new Map((previous || []).map((tender) => [tender.id, tender]));
+  for (const tender of tenders) {
+    const prev = byId.get(tender.id);
+    if (!prev) byId.set(tender.id, tender);
+    else {
+      byId.set(tender.id, {
+        ...prev,
+        ...tender,
+        bids: tender.bids && tender.bids.length ? tender.bids : prev.bids || [],
+        winners: tender.winners && tender.winners.length ? tender.winners : prev.winners || [],
+        description: tender.description || prev.description || "",
+      });
+    }
+  }
+  const payload = { updated: stamp.label, updatedIso: stamp.iso, from: FROM, till: stamp.till, tenders: [...byId.values()] };
   fs.writeFileSync(LATEST_PATH, JSON.stringify(payload), "utf8");
   fs.writeFileSync(CHANGES_PATH, JSON.stringify(changes, null, 2), "utf8");
   fs.writeFileSync(HTML_PATH, render(payload, changes), "utf8");
-  spawnSync(process.execPath, [path.join(ROOT, "scripts", "ingest-open.js")], { cwd: ROOT, stdio: "inherit" });
   pushSupabase();
   console.log(
     "wrote",
