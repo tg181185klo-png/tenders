@@ -22,18 +22,6 @@ function load() {
   return cache;
 }
 
-function stemsOf(word) {
-  const stems = [word];
-  const folded = word.replace(/(ებისა|ებში|ებზე|ების|ები|ისა|ის|ით|ზე|ში|სა|ს|ი)$/u, "");
-  if (folded.length >= 4 && folded !== word) stems.push(folded);
-  return stems;
-}
-
-function matches(haystack, query) {
-  const words = query.split(/\s+/).filter((word) => word.length);
-  return words.every((word) => stemsOf(word).some((stem) => haystack.includes(stem)));
-}
-
 function parseDate(value) {
   const match = String(value || "").match(/(\d{1,2})[./](\d{1,2})[./](\d{4})/);
   if (!match) return 0;
