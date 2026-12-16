@@ -2,8 +2,11 @@ name: Morning tender refresh
 
 on:
   schedule:
-    # 04:00 UTC is 08:00 Asia/Tbilisi.
+    # 04:00 UTC is 08:00 Asia/Tbilisi. GitHub often never starts a schedule
+    # placed on minute 0, which is why 16 December produced no run at all.
+    # 08:00 stays the daily time. 08:20 starts the same refresh only if 08:00 did not.
     - cron: "0 4 * * *"
+    - cron: "20 4 * * *"
   workflow_dispatch:
 
 permissions:
@@ -23,6 +26,8 @@ jobs:
         with:
           node-version: "22"
       - name: Merge the last three days into the archive
+        env:
+          SKIP_IF_UPDATED_TODAY: ${{ github.event.schedule == '20 4 * * *' && '1' || '' }}
         run: node scripts/daily.js
       - name: Save tender subject text for keyword search
         run: node scripts/subjects.js
@@ -38,6 +43,7 @@ jobs:
             git push
           fi
       - name: Store the archive in Supabase
+        continue-on-error: true
         env:
           NEXT_PUBLIC_SUPABASE_URL: https://ehhjqkrzwouwvdgrzwwh.supabase.co
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}

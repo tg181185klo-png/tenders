@@ -47,7 +47,16 @@ async function main() {
   fromDate.setDate(fromDate.getDate() - 3);
   process.env.DAILY_FROM = format(fromDate);
   process.env.DAILY_TILL = format(tillDate);
+  process.env.DAILY_STAMP = stamp();
   const before = fs.existsSync(LATEST) ? JSON.parse(fs.readFileSync(LATEST, "utf8")).tenders.length : 0;
+  if (process.env.SKIP_IF_UPDATED_TODAY === "1" && before) {
+    const existing = JSON.parse(fs.readFileSync(LATEST, "utf8"));
+    const today = process.env.DAILY_STAMP.slice(0, 10);
+    if (String(existing.updated || "").startsWith(today)) {
+      console.log("already updated today", existing.updated);
+      return;
+    }
+  }
   const result = spawnSync(process.execPath, [path.join(__dirname, "backfill-2024.js"), "--daily"], {
     cwd: ROOT,
     stdio: "inherit",
@@ -55,9 +64,14 @@ async function main() {
   });
   if (result.status) process.exit(result.status);
   const payload = JSON.parse(fs.readFileSync(LATEST, "utf8"));
+  if (payload.tenders.length < before) {
+    console.error("refusing to shrink the archive", before, "->", payload.tenders.length);
+    process.exit(1);
+  }
   payload.updated = stamp();
+  if (!payload.till || payload.till === "15.12.2026") payload.till = process.env.DAILY_TILL;
   fs.writeFileSync(LATEST, JSON.stringify(payload));
-  console.log("daily added", payload.tenders.length - before, "total", payload.tenders.length);
+  console.log("daily added", payload.tenders.length - before, "total", payload.tenders.length, "updated", payload.updated);
 }
 
 if (process.argv[1] && process.argv[1].endsWith("daily.js")) {

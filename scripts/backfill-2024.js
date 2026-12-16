@@ -350,9 +350,9 @@ function compile() {
   }
   const tenders = [...byId.values()].filter((tender) => yearOf(tender.announced) >= 2025);
   const payload = {
-    updated: "15.12.2026 (თბილისი)",
+    updated: process.env.DAILY_STAMP || "15.12.2026 (თბილისი)",
     from: "01.01.2025",
-    till: TILL,
+    till: process.env.DAILY_TILL || TILL,
     tenders,
   };
   fs.writeFileSync(LATEST, JSON.stringify(payload));

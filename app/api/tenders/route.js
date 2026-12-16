@@ -4,6 +4,21 @@ import { haystackOf, matches, normalize } from "../../../lib/search.js";
 
 export const dynamic = "force-dynamic";
 
+function nextTbilisiMorning(now = new Date()) {
+  const local = new Date(now.getTime() + 4 * 60 * 60 * 1000);
+  let year = local.getUTCFullYear();
+  let month = local.getUTCMonth();
+  let day = local.getUTCDate();
+  const minutes = local.getUTCHours() * 60 + local.getUTCMinutes();
+  if (minutes >= 8 * 60) {
+    const next = new Date(Date.UTC(year, month, day + 1));
+    year = next.getUTCFullYear();
+    month = next.getUTCMonth();
+    day = next.getUTCDate();
+  }
+  return `${String(day).padStart(2, "0")}.${String(month + 1).padStart(2, "0")}.${year} 08:00 (თბილისი)`;
+}
+
 let cache;
 
 function load() {
@@ -148,6 +163,7 @@ async function supabaseRead(request) {
     all,
     ongoing,
     updated,
+    nextUpdate: nextTbilisiMorning(),
     page,
     pages: Math.max(1, Math.ceil(total / 60)),
     rows: data.map((row) => row.payload),
@@ -219,6 +235,7 @@ export async function GET(request) {
     all: (data.tenders || []).length,
     ongoing: (data.tenders || []).filter((tender) => tender.ongoing).length,
     updated: data.updated || "",
+    nextUpdate: nextTbilisiMorning(),
     page,
     pages: Math.max(1, Math.ceil(rows.length / size)),
     rows: rows.slice(start, start + size),
