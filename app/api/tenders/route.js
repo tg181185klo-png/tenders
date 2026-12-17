@@ -85,14 +85,40 @@ function inputDate(value, endOfDay) {
   return endOfDay ? time + 86399999 : time;
 }
 
+function people(list) {
+  return (list || []).map((item) => [item.name, item.code].join(" ")).join(" ");
+}
+
+// A winner always took part, so participants also covers winners.
 const FIELD_TEXT = {
   number: (t) => [t.number, t.id],
   theme: (t) => [(t.themes || []).join(" "), t.title, t.description, t.cpv],
   status: (t) => [t.status],
   buyer: (t) => [t.buyer, t.buyerCode],
-  participants: (t) => [(t.bids || []).map((bid) => [bid.name, bid.code].join(" ")).join(" "), t.participantsNote],
-  winner: (t) => [(t.winners || []).map((winner) => [winner.name, winner.code].join(" ")).join(" ")],
+  participants: (t) => [people(t.bids), people(t.winners)],
+  winner: (t) => [people(t.winners)],
+  company: (t) => [t.buyer, t.buyerCode, people(t.bids), people(t.winners)],
 };
+
+const COMPANY_FIELDS = new Set(["buyer", "participants", "winner", "company"]);
+
+// Legal forms are written inconsistently in the sources, so they are not required to match.
+const LEGAL_FORMS = new Set(["შპს", "სს", "იმ", "იმ-", "ფპ", "ააიპ", "სსიპ", "ა(ა)იპ", "კს", "სპს", "ltd", "llc", "inc", "jsc"]);
+
+function fold(value) {
+  return normalize(
+    String(value || "")
+      .replace(/&quot;|&amp;|&#39;|&laquo;|&raquo;/gi, " ")
+      .replace(/(^|\s)([იფ])[./]\s?([მპ])\.?(?=\s|$)/g, "$1$2$3")
+      .replace(/[„“”"'«»`´‘’,.:;!?()\[\]{}<>\/\\|*+=_]/g, " ")
+  );
+}
+
+function companyQuery(option) {
+  const tokens = fold(option).split(" ").filter(Boolean);
+  const kept = tokens.filter((token) => !LEGAL_FORMS.has(token) && token.length > 1);
+  return (kept.length ? kept : tokens).join(" ");
+}
 
 const fieldCache = new WeakMap();
 
@@ -102,7 +128,10 @@ function fieldText(tender, key) {
     entry = {};
     fieldCache.set(tender, entry);
   }
-  if (entry[key] === undefined) entry[key] = normalize(FIELD_TEXT[key](tender).filter(Boolean).join(" "));
+  if (entry[key] === undefined) {
+    const raw = FIELD_TEXT[key](tender).filter(Boolean).join(" ");
+    entry[key] = COMPANY_FIELDS.has(key) ? fold(raw) : normalize(raw);
+  }
   return entry[key];
 }
 
@@ -111,6 +140,63 @@ function fieldMatches(text, query) {
   const options = String(query || "").split(/[,;]/).map((part) => part.trim()).filter(Boolean);
   if (!options.length) return true;
   return options.some((option) => matches(text, option));
+}
+
+// Statuses come from a fixed list, so they match exactly (plus spelling variants the sources use).
+function statusMatches(status, query) {
+  const value = normalize(status);
+  return String(query || "")
+    .split(/[,;]/)
+    .map((part) => normalize(part))
+    .filter(Boolean)
+    .some((option) =>
+      value === option ||
+      value === option + "ა" ||
+      value === "ტენდერი " + option ||
+      value === option.replace("წინადადებების", "წინადადების")
+    );
+}
+
+function companyMatches(text, query) {
+  const options = String(query || "").split(/[,;]/).map(companyQuery).filter(Boolean);
+  if (!options.length) return true;
+  return options.some((option) => matches(text, option));
+}
+
+let nameIndex;
+
+function namesFor(kind) {
+  if (!nameIndex) {
+    nameIndex = { buyer: new Map(), participants: new Map(), winner: new Map() };
+    const add = (map, name) => {
+      const clean = String(name || "").replace(/&quot;/g, '"').trim();
+      if (!clean || /^\d+$/.test(clean)) return;
+      map.set(clean, (map.get(clean) || 0) + 1);
+    };
+    for (const tender of load().tenders || []) {
+      add(nameIndex.buyer, tender.buyer);
+      for (const bid of tender.bids || []) add(nameIndex.participants, bid.name);
+      for (const winner of tender.winners || []) {
+        add(nameIndex.winner, winner.name);
+        add(nameIndex.participants, winner.name);
+      }
+    }
+    for (const key of Object.keys(nameIndex)) {
+      nameIndex[key] = [...nameIndex[key].entries()].map(([name, count]) => ({ name, count, folded: fold(name) })).sort((a, b) => b.count - a.count);
+    }
+  }
+  return nameIndex[kind] || [];
+}
+
+function suggest(kind, term) {
+  const query = companyQuery(term);
+  if (!query) return [];
+  const out = [];
+  for (const item of namesFor(kind)) {
+    if (matches(item.folded, query)) out.push(item.name);
+    if (out.length >= 25) break;
+  }
+  return out;
 }
 
 function advancedFrom(params) {
@@ -155,7 +241,12 @@ function advancedMatch(tender, adv) {
     if (adv.amax !== null && amount > adv.amax) return false;
   }
   for (const [key, query] of Object.entries(adv.fields)) {
-    if (!fieldMatches(fieldText(tender, key), query)) return false;
+    if (key === "status") {
+      if (!statusMatches(tender.status, query)) return false;
+      continue;
+    }
+    const text = fieldText(tender, key);
+    if (!(COMPANY_FIELDS.has(key) ? companyMatches(text, query) : fieldMatches(text, query))) return false;
   }
   return true;
 }
@@ -261,6 +352,9 @@ async function supabaseRead(request) {
 
 export async function GET(request) {
   const params = new URL(request.url).searchParams;
+  if (params.get("suggest")) {
+    return Response.json({ names: suggest(params.get("suggest"), params.get("term") || "") });
+  }
   const q = normalize(params.get("q") || "");
   const adv = advancedFrom(params);
   if (!q && !adv.active) {
@@ -280,7 +374,7 @@ export async function GET(request) {
   let rows = data.tenders || [];
   if (mode === "open") rows = rows.filter((tender) => tender.ongoing);
   else if (mode === "done") rows = rows.filter((tender) => !tender.ongoing);
-  if (q) rows = rows.filter((tender) => fieldMatches(textOf(tender), q));
+  if (q) rows = rows.filter((tender) => fieldMatches(textOf(tender), q) || companyMatches(fieldText(tender, "company"), q));
   if (adv.active) rows = rows.filter((tender) => advancedMatch(tender, adv));
   rows = rows.slice().sort((a, b) => {
     if (sort === "date") return (parseDate(a.announced) - parseDate(b.announced)) * dir;
