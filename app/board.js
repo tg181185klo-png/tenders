@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 const COLUMNS = [
   { key: "number", label: "ნომერი" },
@@ -179,10 +179,12 @@ export default function Board() {
     }
   }
 
-  function download() {
+  function download(format) {
     const params = baseParams();
-    params.set("format", "csv");
-    window.location.href = "/api/tenders?" + params.toString();
+    params.set("format", format);
+    const url = "/api/tenders?" + params.toString();
+    if (format === "print") window.open(url, "_blank");
+    else window.location.href = url;
   }
 
   function setField(key, value) {
@@ -237,7 +239,11 @@ export default function Board() {
             {data ? `2025 წლის იანვრიდან. ბოლო განახლება: ${data.updated}. შემდეგი ავტომატური განახლება: ${data.nextUpdate}. სულ ${data.all}, ნაჩვენები ${data.total}, მიმდინარე ${data.ongoing}.` : "იტვირთება..."} ძებნა ეძებს შენახულ ტექსტს: სათაურს, აღწერას, შემსყიდველს, მონაწილეებს, გამარჯვებულს, კოდებს, ტელეფონს, ელფოსტას და დანარჩენ ველებს.
           </p>
         </div>
-        <button type="button" onClick={download}>ჩამოტვირთვა CSV</button>
+        <div className="exports">
+          <button type="button" onClick={() => download("xlsx")} title="ნაჩვენები (გაფილტრული) სია Excel-ში">Excel</button>
+          <button type="button" onClick={() => download("csv")} title="ნაჩვენები (გაფილტრული) სია CSV-ში">CSV</button>
+          <button type="button" onClick={() => download("print")} title="ნაჩვენები (გაფილტრული) სიის ბეჭდვა">ბეჭდვა</button>
+        </div>
       </header>
       <div className="tools">
         <input value={typed} onChange={(event) => setTyped(event.target.value)} placeholder="ნებისმიერი სიტყვა: კომპანია, ნომერი, კატეგორია, ქალაქი, საქონელი" />
@@ -372,10 +378,91 @@ export default function Board() {
   );
 }
 
+const DETAIL_MIN = 260;
+const DETAIL_DEFAULT = 340;
+
+function readWidth() {
+  try {
+    const saved = Number(window.localStorage.getItem("tenderDetailWidth"));
+    return Number.isFinite(saved) && saved >= DETAIL_MIN ? saved : DETAIL_DEFAULT;
+  } catch {
+    return DETAIL_DEFAULT;
+  }
+}
+
+function saveWidth(width) {
+  try {
+    window.localStorage.setItem("tenderDetailWidth", String(Math.round(width)));
+  } catch {}
+}
+
+function clampWidth(width) {
+  const max = Math.max(DETAIL_MIN, Math.round(window.innerWidth * 0.85));
+  return Math.min(max, Math.max(DETAIL_MIN, width));
+}
+
 function Detail({ tender, onClose }) {
+  const [width, setWidth] = useState(DETAIL_DEFAULT);
+  const drag = useRef(null);
+
+  useEffect(() => {
+    setWidth(clampWidth(readWidth()));
+  }, []);
+
+  function resize(next) {
+    const value = clampWidth(next);
+    setWidth(value);
+    saveWidth(value);
+  }
+
+  function startDrag(event) {
+    event.preventDefault();
+    drag.current = { x: event.clientX, width };
+    const move = (e) => {
+      if (!drag.current) return;
+      const value = clampWidth(drag.current.width + (drag.current.x - e.clientX));
+      setWidth(value);
+    };
+    const stop = (e) => {
+      if (drag.current) saveWidth(clampWidth(drag.current.width + (drag.current.x - e.clientX)));
+      drag.current = null;
+      document.body.classList.remove("resizing");
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", stop);
+    };
+    document.body.classList.add("resizing");
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", stop);
+  }
+
+  function printDetail() {
+    document.body.classList.add("print-detail");
+    const done = () => {
+      document.body.classList.remove("print-detail");
+      window.removeEventListener("afterprint", done);
+    };
+    window.addEventListener("afterprint", done);
+    window.print();
+    setTimeout(done, 1000);
+  }
+
   return (
-    <aside>
-      <button type="button" className="close" onClick={onClose}>დახურვა</button>
+    <aside style={{ width }}>
+      <div
+        className="grip"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="ფანჯრის სიგანე"
+        title="გადაათრიე მარცხნივ ან მარჯვნივ"
+        onPointerDown={startDrag}
+        onDoubleClick={() => resize(DETAIL_DEFAULT)}
+      />
+      <div className="detail-bar">
+        <button type="button" className="close" onClick={() => resize(width + 120)} title="გაფართოება">◂ ფართო</button>
+        <button type="button" className="close" onClick={() => resize(width - 120)} title="შევიწროება">ვიწრო ▸</button>
+        <button type="button" className="close" onClick={printDetail}>ბეჭდვა</button>
+        <button type="button" className="close" onClick={onClose}>დახურვა</button>
+      </div>
       <h2>{tender.title || tender.number}</h2>
       <p><a href={tender.link} target="_blank" rel="noreferrer">ტენდერის გვერდი</a></p>
       <dl>
