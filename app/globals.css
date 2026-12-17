@@ -62,3 +62,21 @@ aside dd { margin: 0; }
   .layout { display: block; }
   aside { width: auto; max-height: none; border-left: 0; border-top: 1px solid var(--line); }
 }
+.tools button.adv-toggle { white-space: nowrap; }
+.adv { margin: 0 16px 10px; padding: 12px; background: #fff; border: 1px solid var(--line); border-radius: 10px; }
+.adv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px 12px; }
+.adv label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); min-width: 0; }
+.adv label.wide { grid-column: span 2; }
+.adv input, .adv select { border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; font: inherit; font-size: 13px; color: var(--ink); background: #fff; min-width: 0; width: 100%; }
+.adv .pair { display: flex; gap: 6px; }
+.adv .quick { display: flex; gap: 6px; flex-wrap: wrap; }
+.adv .quick button, .adv .clear { border: 1px solid var(--line); background: #fff; border-radius: 999px; padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer; color: var(--ink); }
+.adv .quick button:hover, .adv .clear:hover { background: #f3f7fb; }
+.adv-foot { display: flex; gap: 12px; align-items: center; justify-content: space-between; margin-top: 10px; }
+.adv-foot p { margin: 0; font-size: 12px; color: var(--muted); }
+@media (max-width: 900px) {
+  .tools { flex-wrap: wrap; }
+  .tools input { flex-basis: 100%; }
+  .adv label.wide { grid-column: auto; }
+  .adv-foot { flex-direction: column; align-items: flex-start; }
+}
