@@ -71,6 +71,95 @@ function valueOf(tender, key) {
   return "";
 }
 
+function amountNumber(value) {
+  let text = String(value || "").replace(/(\d)[\s\u00a0`'’](?=\d)/g, "$1");
+  while (/\d,\d{3}(?!\d)/.test(text)) text = text.replace(/(\d),(\d{3})(?!\d)/, "$1$2");
+  const match = text.match(/\d+(?:[.,]\d+)?/);
+  return match ? Number(match[0].replace(",", ".")) : null;
+}
+
+function inputDate(value, endOfDay) {
+  const match = String(value || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return null;
+  const time = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  return endOfDay ? time + 86399999 : time;
+}
+
+const FIELD_TEXT = {
+  number: (t) => [t.number, t.id],
+  theme: (t) => [(t.themes || []).join(" "), t.title, t.description, t.cpv],
+  status: (t) => [t.status],
+  buyer: (t) => [t.buyer, t.buyerCode],
+  participants: (t) => [(t.bids || []).map((bid) => [bid.name, bid.code].join(" ")).join(" "), t.participantsNote],
+  winner: (t) => [(t.winners || []).map((winner) => [winner.name, winner.code].join(" ")).join(" ")],
+};
+
+const fieldCache = new WeakMap();
+
+function fieldText(tender, key) {
+  let entry = fieldCache.get(tender);
+  if (!entry) {
+    entry = {};
+    fieldCache.set(tender, entry);
+  }
+  if (entry[key] === undefined) entry[key] = normalize(FIELD_TEXT[key](tender).filter(Boolean).join(" "));
+  return entry[key];
+}
+
+// "a b" = both words, "a, b" = either one.
+function fieldMatches(text, query) {
+  const options = String(query || "").split(/[,;]/).map((part) => part.trim()).filter(Boolean);
+  if (!options.length) return true;
+  return options.some((option) => matches(text, option));
+}
+
+function advancedFrom(params) {
+  const adv = {
+    fields: {},
+    source: params.get("f_source") || "",
+    from: inputDate(params.get("from"), false),
+    to: inputDate(params.get("to"), true),
+    amin: params.get("amin") !== null && params.get("amin") !== "" ? Number(params.get("amin")) : null,
+    amax: params.get("amax") !== null && params.get("amax") !== "" ? Number(params.get("amax")) : null,
+  };
+  for (const key of Object.keys(FIELD_TEXT)) {
+    const value = normalize(params.get("f_" + key) || "");
+    if (value) adv.fields[key] = value;
+  }
+  if (!Number.isFinite(adv.amin)) adv.amin = null;
+  if (!Number.isFinite(adv.amax)) adv.amax = null;
+  adv.active =
+    Object.keys(adv.fields).length > 0 ||
+    adv.source === "state" ||
+    adv.source === "etenders" ||
+    adv.from !== null ||
+    adv.to !== null ||
+    adv.amin !== null ||
+    adv.amax !== null;
+  return adv;
+}
+
+function advancedMatch(tender, adv) {
+  if (adv.source === "etenders" && tender.source !== "etenders.ge") return false;
+  if (adv.source === "state" && tender.source === "etenders.ge") return false;
+  if (adv.from !== null || adv.to !== null) {
+    const time = parseDate(tender.announced);
+    if (!time) return false;
+    if (adv.from !== null && time < adv.from) return false;
+    if (adv.to !== null && time > adv.to) return false;
+  }
+  if (adv.amin !== null || adv.amax !== null) {
+    const amount = amountNumber(tender.amount);
+    if (amount === null) return false;
+    if (adv.amin !== null && amount < adv.amin) return false;
+    if (adv.amax !== null && amount > adv.amax) return false;
+  }
+  for (const [key, query] of Object.entries(adv.fields)) {
+    if (!fieldMatches(fieldText(tender, key), query)) return false;
+  }
+  return true;
+}
+
 const SORTS = {
   date: "announced_on",
   amount: "amount_value",
@@ -173,7 +262,8 @@ async function supabaseRead(request) {
 export async function GET(request) {
   const params = new URL(request.url).searchParams;
   const q = normalize(params.get("q") || "");
-  if (!q) {
+  const adv = advancedFrom(params);
+  if (!q && !adv.active) {
     try {
       const live = await supabaseRead(request);
       if (live) return live;
@@ -190,10 +280,11 @@ export async function GET(request) {
   let rows = data.tenders || [];
   if (mode === "open") rows = rows.filter((tender) => tender.ongoing);
   else if (mode === "done") rows = rows.filter((tender) => !tender.ongoing);
-  if (q) rows = rows.filter((tender) => matches(textOf(tender), q));
+  if (q) rows = rows.filter((tender) => fieldMatches(textOf(tender), q));
+  if (adv.active) rows = rows.filter((tender) => advancedMatch(tender, adv));
   rows = rows.slice().sort((a, b) => {
     if (sort === "date") return (parseDate(a.announced) - parseDate(b.announced)) * dir;
-    if (sort === "amount") return (parseAmount(a.amount) - parseAmount(b.amount)) * dir;
+    if (sort === "amount") return ((amountNumber(a.amount) || 0) - (amountNumber(b.amount) || 0)) * dir;
     return valueOf(a, sort).localeCompare(valueOf(b, sort), "ka") * dir;
   });
   const start = (page - 1) * size;
