@@ -27,6 +27,60 @@ function cell(tender, key) {
   return "";
 }
 
+const TEXT_FIELDS = [
+  { key: "number", label: "ნომერი", hint: "მაგ.: NAT26 ან ნომრის ნაწილი" },
+  { key: "theme", label: "თემა / აღწერა", hint: "მაგ.: სტადიონი, პალეტი" },
+  { key: "status", label: "სტატუსი", hint: "აირჩიე ან ჩაწერე", list: "status-options" },
+  { key: "buyer", label: "შემსყიდველი", hint: "სახელი ან ს/კ" },
+  { key: "participants", label: "მონაწილეები", hint: "კომპანია ან ს/კ" },
+  { key: "winner", label: "გამარჯვებული", hint: "კომპანია ან ს/კ" },
+];
+
+const STATUSES = [
+  "გამოცხადებულია",
+  "წინადადებების მიღება დაწყებულია",
+  "წინადადებების მიღება დასრულებულია",
+  "შერჩევა/შეფასება",
+  "გამარჯვებული გამოვლენილია",
+  "მიმდინარეობს ხელშეკრულების მომზადება",
+  "ხელშეკრულება დადებულია",
+  "დასრულებული",
+  "დასრულებულია უარყოფითი შედეგით",
+  "არ შედგა",
+  "შეწყვეტილია",
+];
+
+const EMPTY_ADV = {
+  f_number: "",
+  f_source: "",
+  f_theme: "",
+  f_status: "",
+  f_buyer: "",
+  f_participants: "",
+  f_winner: "",
+  from: "",
+  to: "",
+  amin: "",
+  amax: "",
+};
+
+function isoDay(date) {
+  const pad = (value) => String(value).padStart(2, "0");
+  return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate());
+}
+
+function activeCount(adv) {
+  return Object.values(adv).filter((value) => String(value).trim() !== "").length;
+}
+
+function readUrl() {
+  if (typeof window === "undefined") return { q: "", mode: "all", adv: EMPTY_ADV };
+  const params = new URLSearchParams(window.location.search);
+  const adv = { ...EMPTY_ADV };
+  for (const key of Object.keys(EMPTY_ADV)) adv[key] = params.get(key) || "";
+  return { q: params.get("q") || "", mode: params.get("mode") || "all", adv };
+}
+
 function contactLine(item) {
   return [item.phone, item.email, item.address].filter(Boolean).join(" · ");
 }
@@ -35,6 +89,10 @@ export default function Board() {
   const [query, setQuery] = useState("");
   const [typed, setTyped] = useState("");
   const [mode, setMode] = useState("all");
+  const [advTyped, setAdvTyped] = useState(EMPTY_ADV);
+  const [adv, setAdv] = useState(EMPTY_ADV);
+  const [showAdv, setShowAdv] = useState(false);
+  const [ready, setReady] = useState(false);
   const [sortKey, setSortKey] = useState("date");
   const [sortDir, setSortDir] = useState("desc");
   const [page, setPage] = useState(1);
@@ -43,17 +101,55 @@ export default function Board() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    const start = readUrl();
+    setTyped(start.q);
+    setQuery(start.q);
+    setMode(start.mode);
+    setAdvTyped(start.adv);
+    setAdv(start.adv);
+    if (activeCount(start.adv)) setShowAdv(true);
+    setReady(true);
+  }, []);
+
+  useEffect(() => {
     const timer = setTimeout(() => setQuery(typed), 250);
     return () => clearTimeout(timer);
   }, [typed]);
 
   useEffect(() => {
-    setPage(1);
-  }, [query, mode]);
+    const timer = setTimeout(() => setAdv(advTyped), 350);
+    return () => clearTimeout(timer);
+  }, [advTyped]);
 
   useEffect(() => {
+    setPage(1);
+  }, [query, mode, adv]);
+
+  function baseParams() {
+    const params = new URLSearchParams({ q: query, mode, sort: sortKey, dir: sortDir });
+    for (const [key, value] of Object.entries(adv)) {
+      if (String(value).trim() !== "") params.set(key, String(value).trim());
+    }
+    return params;
+  }
+
+  useEffect(() => {
+    if (!ready) return;
+    const shown = new URLSearchParams();
+    if (query) shown.set("q", query);
+    if (mode !== "all") shown.set("mode", mode);
+    for (const [key, value] of Object.entries(adv)) {
+      if (String(value).trim() !== "") shown.set(key, String(value).trim());
+    }
+    const text = shown.toString();
+    window.history.replaceState(null, "", text ? "?" + text : window.location.pathname);
+  }, [ready, query, mode, adv]);
+
+  useEffect(() => {
+    if (!ready) return;
     const controller = new AbortController();
-    const params = new URLSearchParams({ q: query, mode, sort: sortKey, dir: sortDir, page: String(page) });
+    const params = baseParams();
+    params.set("page", String(page));
     setLoading(true);
     fetch("/api/tenders?" + params.toString(), { signal: controller.signal })
       .then((res) => res.json())
@@ -65,7 +161,7 @@ export default function Board() {
         if (err.name !== "AbortError") setLoading(false);
       });
     return () => controller.abort();
-  }, [query, mode, sortKey, sortDir, page]);
+  }, [ready, query, mode, adv, sortKey, sortDir, page]);
 
   function onSort(key) {
     if (sortKey === key) setSortDir(sortDir === "asc" ? "desc" : "asc");
@@ -76,9 +172,33 @@ export default function Board() {
   }
 
   function download() {
-    const params = new URLSearchParams({ q: query, mode, sort: sortKey, dir: sortDir, format: "csv" });
+    const params = baseParams();
+    params.set("format", "csv");
     window.location.href = "/api/tenders?" + params.toString();
   }
+
+  function setField(key, value) {
+    setAdvTyped((current) => ({ ...current, [key]: value }));
+  }
+
+  function setPeriod(days) {
+    const today = new Date();
+    if (days === "year") {
+      setAdvTyped((current) => ({ ...current, from: today.getFullYear() + "-01-01", to: isoDay(today) }));
+      return;
+    }
+    const start = new Date(today.getTime() - days * 86400000);
+    setAdvTyped((current) => ({ ...current, from: isoDay(start), to: isoDay(today) }));
+  }
+
+  function clearAll() {
+    setAdvTyped(EMPTY_ADV);
+    setAdv(EMPTY_ADV);
+    setTyped("");
+    setQuery("");
+  }
+
+  const advCount = activeCount(adv);
 
   const rows = data?.rows || [];
 
@@ -98,8 +218,67 @@ export default function Board() {
         <button type="button" className={mode === "all" ? "on" : ""} onClick={() => setMode("all")}>ყველა</button>
         <button type="button" className={mode === "open" ? "on" : ""} onClick={() => setMode("open")}>მიმდინარე</button>
         <button type="button" className={mode === "done" ? "on" : ""} onClick={() => setMode("done")}>დასრულებული</button>
+        <button type="button" className={showAdv || advCount ? "adv-toggle on" : "adv-toggle"} onClick={() => setShowAdv(!showAdv)} aria-expanded={showAdv}>
+          გაფართოებული ძიება{advCount ? ` (${advCount})` : ""} {showAdv ? "▴" : "▾"}
+        </button>
         <span className="count">{loading ? "..." : data?.total}</span>
       </div>
+      {showAdv ? (
+        <section className="adv" aria-label="გაფართოებული ძიება">
+          <div className="adv-grid">
+            {TEXT_FIELDS.map((field) => (
+              <label key={field.key}>
+                <span>{field.label}</span>
+                <input
+                  value={advTyped["f_" + field.key]}
+                  onChange={(event) => setField("f_" + field.key, event.target.value)}
+                  placeholder={field.hint}
+                  list={field.list}
+                />
+              </label>
+            ))}
+            <label>
+              <span>საიტი</span>
+              <select value={advTyped.f_source} onChange={(event) => setField("f_source", event.target.value)}>
+                <option value="">ყველა</option>
+                <option value="state">სახელმწიფო (procurement.gov.ge)</option>
+                <option value="etenders">etenders.ge</option>
+              </select>
+            </label>
+            <label>
+              <span>თანხა (დან — მდე)</span>
+              <div className="pair">
+                <input type="number" min="0" inputMode="decimal" value={advTyped.amin} onChange={(event) => setField("amin", event.target.value)} placeholder="დან" />
+                <input type="number" min="0" inputMode="decimal" value={advTyped.amax} onChange={(event) => setField("amax", event.target.value)} placeholder="მდე" />
+              </div>
+            </label>
+            <label className="wide">
+              <span>გამოცხადების პერიოდი</span>
+              <div className="pair">
+                <input type="date" value={advTyped.from} onChange={(event) => setField("from", event.target.value)} aria-label="დან" />
+                <input type="date" value={advTyped.to} onChange={(event) => setField("to", event.target.value)} aria-label="მდე" />
+              </div>
+              <div className="quick">
+                <button type="button" onClick={() => setPeriod(7)}>7 დღე</button>
+                <button type="button" onClick={() => setPeriod(30)}>30 დღე</button>
+                <button type="button" onClick={() => setPeriod(90)}>3 თვე</button>
+                <button type="button" onClick={() => setPeriod("year")}>ამ წელს</button>
+              </div>
+            </label>
+          </div>
+          <datalist id="status-options">
+            {STATUSES.map((status) => (
+              <option key={status} value={status} />
+            ))}
+          </datalist>
+          <div className="adv-foot">
+            <p>
+              ველები ერთად მუშაობს. ერთ ველში <b>სივრცით</b> გამოყოფილი სიტყვები ერთად უნდა იყოს (მაგ.: <i>ქუთაისი სკოლა</i>), <b>მძიმით</b> კი რომელიმე (მაგ.: <i>პალეტი, ყუთი</i>). საკმარისია სიტყვის ნაწილიც.
+            </p>
+            <button type="button" className="clear" onClick={clearAll}>გასუფთავება</button>
+          </div>
+        </section>
+      ) : null}
       <div className="layout">
         <div className="wrap">
           <table>
