@@ -15,6 +15,10 @@ const COLUMNS = [
 ];
 
 function cell(tender, key) {
+  return String(rawCell(tender, key) ?? "").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
+}
+
+function rawCell(tender, key) {
   if (key === "number") return tender.number || tender.id;
   if (key === "source") return tender.source === "etenders.ge" ? "etenders.ge" : "სახელმწიფო";
   if (key === "theme") return tender.description || tender.title || (tender.themes || []).join(", ");
@@ -28,12 +32,12 @@ function cell(tender, key) {
 }
 
 const TEXT_FIELDS = [
+  { key: "company", label: "კომპანია (ნებისმიერ როლში)", hint: "შემსყიდველი, მონაწილე ან გამარჯვებული", suggest: "participants" },
   { key: "number", label: "ნომერი", hint: "მაგ.: NAT26 ან ნომრის ნაწილი" },
   { key: "theme", label: "თემა / აღწერა", hint: "მაგ.: სტადიონი, პალეტი" },
-  { key: "status", label: "სტატუსი", hint: "აირჩიე ან ჩაწერე", list: "status-options" },
-  { key: "buyer", label: "შემსყიდველი", hint: "სახელი ან ს/კ" },
-  { key: "participants", label: "მონაწილეები", hint: "კომპანია ან ს/კ" },
-  { key: "winner", label: "გამარჯვებული", hint: "კომპანია ან ს/კ" },
+  { key: "buyer", label: "შემსყიდველი", hint: "სახელი ან ს/კ", suggest: "buyer" },
+  { key: "participants", label: "მონაწილე", hint: "კომპანია ან ს/კ", suggest: "participants" },
+  { key: "winner", label: "გამარჯვებული", hint: "კომპანია ან ს/კ", suggest: "winner" },
 ];
 
 const STATUSES = [
@@ -43,14 +47,16 @@ const STATUSES = [
   "შერჩევა/შეფასება",
   "გამარჯვებული გამოვლენილია",
   "მიმდინარეობს ხელშეკრულების მომზადება",
+  "გამარჯვებული მიმწოდებლის მიერ გადახდილია თანხა",
   "ხელშეკრულება დადებულია",
   "დასრულებული",
   "დასრულებულია უარყოფითი შედეგით",
   "არ შედგა",
-  "შეწყვეტილია",
+  "შეწყვეტილი",
 ];
 
 const EMPTY_ADV = {
+  f_company: "",
   f_number: "",
   f_source: "",
   f_theme: "",
@@ -93,6 +99,8 @@ export default function Board() {
   const [adv, setAdv] = useState(EMPTY_ADV);
   const [showAdv, setShowAdv] = useState(false);
   const [ready, setReady] = useState(false);
+  const [hints, setHints] = useState({});
+  const [hintFor, setHintFor] = useState(null);
   const [sortKey, setSortKey] = useState("date");
   const [sortDir, setSortDir] = useState("desc");
   const [page, setPage] = useState(1);
@@ -181,6 +189,24 @@ export default function Board() {
     setAdvTyped((current) => ({ ...current, [key]: value }));
   }
 
+  useEffect(() => {
+    if (!hintFor) return;
+    const field = TEXT_FIELDS.find((item) => item.key === hintFor);
+    const term = (advTyped["f_" + hintFor] || "").split(/[,;]/).pop().trim();
+    if (!field || !field.suggest || term.length < 2) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      fetch("/api/tenders?" + new URLSearchParams({ suggest: field.suggest, term }).toString(), { signal: controller.signal })
+        .then((res) => res.json())
+        .then((json) => setHints((current) => ({ ...current, [hintFor]: json.names || [] })))
+        .catch(() => {});
+    }, 200);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [hintFor, advTyped]);
+
   function setPeriod(days) {
     const today = new Date();
     if (days === "year") {
@@ -232,11 +258,29 @@ export default function Board() {
                 <input
                   value={advTyped["f_" + field.key]}
                   onChange={(event) => setField("f_" + field.key, event.target.value)}
+                  onFocus={() => setHintFor(field.key)}
                   placeholder={field.hint}
-                  list={field.list}
+                  list={field.suggest ? "hints-" + field.key : undefined}
+                  autoComplete="off"
                 />
+                {field.suggest ? (
+                  <datalist id={"hints-" + field.key}>
+                    {(hints[field.key] || []).map((name) => (
+                      <option key={name} value={name} />
+                    ))}
+                  </datalist>
+                ) : null}
               </label>
             ))}
+            <label>
+              <span>სტატუსი</span>
+              <select value={advTyped.f_status} onChange={(event) => setField("f_status", event.target.value)}>
+                <option value="">ყველა სტატუსი</option>
+                {STATUSES.map((status) => (
+                  <option key={status} value={status}>{status}</option>
+                ))}
+              </select>
+            </label>
             <label>
               <span>საიტი</span>
               <select value={advTyped.f_source} onChange={(event) => setField("f_source", event.target.value)}>
@@ -266,14 +310,9 @@ export default function Board() {
               </div>
             </label>
           </div>
-          <datalist id="status-options">
-            {STATUSES.map((status) => (
-              <option key={status} value={status} />
-            ))}
-          </datalist>
           <div className="adv-foot">
             <p>
-              ველები ერთად მუშაობს. ერთ ველში <b>სივრცით</b> გამოყოფილი სიტყვები ერთად უნდა იყოს (მაგ.: <i>ქუთაისი სკოლა</i>), <b>მძიმით</b> კი რომელიმე (მაგ.: <i>პალეტი, ყუთი</i>). საკმარისია სიტყვის ნაწილიც.
+              ველები ერთად მუშაობს. ერთ ველში <b>სივრცით</b> გამოყოფილი სიტყვები ერთად უნდა იყოს (მაგ.: <i>ქუთაისი სკოლა</i>), <b>მძიმით</b> კი რომელიმე (მაგ.: <i>პალეტი, ყუთი</i>). საკმარისია სიტყვის ნაწილიც. კომპანიის ველებში „შპს", „ი/მ" და ბრჭყალები არ არის აუცილებელი; „მონაწილე" გამარჯვებულსაც მოიცავს.
             </p>
             <button type="button" className="clear" onClick={clearAll}>გასუფთავება</button>
           </div>
