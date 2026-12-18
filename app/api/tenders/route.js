@@ -5,19 +5,11 @@ import { haystackOf, matches, normalize } from "../../../lib/search.js";
 
 export const dynamic = "force-dynamic";
 
+// The refresh runs every night at 00:00 Tbilisi time, so the next one is always tomorrow's midnight.
 function nextTbilisiMorning(now = new Date()) {
   const local = new Date(now.getTime() + 4 * 60 * 60 * 1000);
-  let year = local.getUTCFullYear();
-  let month = local.getUTCMonth();
-  let day = local.getUTCDate();
-  const minutes = local.getUTCHours() * 60 + local.getUTCMinutes();
-  if (minutes >= 8 * 60) {
-    const next = new Date(Date.UTC(year, month, day + 1));
-    year = next.getUTCFullYear();
-    month = next.getUTCMonth();
-    day = next.getUTCDate();
-  }
-  return `${String(day).padStart(2, "0")}.${String(month + 1).padStart(2, "0")}.${year} 08:00 (თბილისი)`;
+  const next = new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate() + 1));
+  return `${String(next.getUTCDate()).padStart(2, "0")}.${String(next.getUTCMonth() + 1).padStart(2, "0")}.${next.getUTCFullYear()} 00:00 (თბილისი)`;
 }
 
 let cache;
