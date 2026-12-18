@@ -1,12 +1,17 @@
-name: Morning tender refresh
+name: Nightly tender refresh
 
 on:
   schedule:
-    # 04:00 UTC is 08:00 Asia/Tbilisi. GitHub often never starts a schedule
-    # placed on minute 0, which is why 16 December produced no run at all.
-    # 08:00 stays the daily time. 08:20 starts the same refresh only if 08:00 did not.
-    - cron: "0 4 * * *"
-    - cron: "20 4 * * *"
+    # Daily refresh at 00:00 Asia/Tbilisi (20:00 UTC), so fresh data is there in the morning.
+    # GitHub sometimes delays or skips scheduled runs, so backups follow through the night.
+    # Every scheduled run skips itself if the data was already refreshed that day (Tbilisi date).
+    - cron: "0 20 * * *"   # 00:00 Tbilisi
+    - cron: "23 20 * * *"  # 00:23
+    - cron: "11 21 * * *"  # 01:11
+    - cron: "37 22 * * *"  # 02:37
+    - cron: "13 0 * * *"   # 04:13
+    - cron: "47 1 * * *"   # 05:47
+    - cron: "19 3 * * *"   # 07:19
   workflow_dispatch:
 
 permissions:
@@ -22,12 +27,15 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Latest main, so a run that waited in the queue sees an earlier run's update and skips.
+          ref: main
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
       - name: Merge the last three days into the archive
         env:
-          SKIP_IF_UPDATED_TODAY: ${{ github.event.schedule == '20 4 * * *' && '1' || '' }}
+          SKIP_IF_UPDATED_TODAY: ${{ github.event_name == 'schedule' && '1' || '' }}
         run: node scripts/daily.js
       - name: Save tender subject text for keyword search
         run: node scripts/subjects.js
