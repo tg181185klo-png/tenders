@@ -345,9 +345,9 @@ function compile() {
       prev.status = row.status || prev.status;
       prev.ongoing = row.ongoing;
       prev.announced = prev.announced || row.announced;
-      prev.deadline = prev.deadline || row.deadline;
+      prev.deadline = row.deadline || prev.deadline;
       prev.buyer = prev.buyer || row.buyer;
-      prev.amount = prev.amount || row.amount;
+      prev.amount = row.amount || prev.amount;
       if (row.title && !row.title.startsWith("გამარჯვებული")) prev.title = row.title;
       if (!(prev.winners || []).length && (row.winners || []).length) prev.winners = row.winners;
       if (row.cpv && !row.cpv.startsWith("გამარჯვებული")) prev.cpv = row.cpv;
