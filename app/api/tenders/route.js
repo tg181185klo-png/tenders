@@ -1,6 +1,7 @@
 import zlib from "zlib";
 import { Readable } from "stream";
 import archive from "../../../lib/archive.cjs";
+import leads from "../../../lib/leads.cjs";
 import { matches, normalize } from "../../../lib/search.js";
 
 export const dynamic = "force-dynamic";
@@ -522,6 +523,8 @@ function filterSummary(params) {
   const mode = params.get("mode");
   if (mode === "open") parts.push("მიმდინარე");
   else if (mode === "done") parts.push("დასრულებული");
+  else if (mode === "new") parts.push("ახალი, ბოლო 7 დღე");
+  else if (mode === "won") parts.push("ახალი გამარჯვებულები");
   for (const [key, label] of Object.entries(FILTER_LABELS)) {
     const value = (params.get(key) || "").trim();
     if (value) parts.push(label + ": " + value);
@@ -540,9 +543,9 @@ const EXPORT_FORMATS = new Set(["csv", "xlsx", "print"]);
 const collator = new Intl.Collator("ka");
 
 /** Sort keys are computed once per row. Equal rows go newest registration first. */
-function sorted(rows, sort, dir) {
+function sorted(rows, sort, dir, bySigned) {
   const keyOf =
-    sort === "date" ? (row) => row.time : sort === "amount" ? (row) => amountNumber(row.amount) || 0 : (row) => valueOf(row, sort);
+    sort === "date" ? (row) => (bySigned && leads.signedTime(row)) || row.time : sort === "amount" ? (row) => amountNumber(row.amount) || 0 : (row) => valueOf(row, sort);
   const compare = sort === "date" || sort === "amount" ? (a, b) => a - b : collator.compare;
   const idNumber = (row) => Number(row.id.replace(/\D/g, "")) || 0;
   return rows
@@ -567,9 +570,11 @@ export async function GET(request) {
   let rows = data.tenders;
   if (mode === "open") rows = rows.filter((tender) => tender.ongoing);
   else if (mode === "done") rows = rows.filter((tender) => !tender.ongoing);
+  else if (mode === "new") rows = rows.filter((tender) => leads.isNew(tender));
+  else if (mode === "won") rows = rows.filter((tender) => leads.isLead(tender));
   if (q) rows = rows.filter((tender) => fieldMatches(textOf(tender), q) || companyMatches(fieldText(tender, "company"), q));
   if (adv.active) rows = rows.filter((tender) => advancedMatch(tender, adv));
-  rows = sorted(rows, sort, dir);
+  rows = sorted(rows, sort, dir, mode === "won");
   const start = (page - 1) * size;
   const format = params.get("format");
   if (EXPORT_FORMATS.has(format)) return exportResponse(format, rows, params);
