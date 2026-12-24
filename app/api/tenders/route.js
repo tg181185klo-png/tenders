@@ -1,7 +1,8 @@
-import fs from "fs";
-import path from "path";
 import zlib from "zlib";
-import { haystackOf, matches, normalize } from "../../../lib/search.js";
+import { Readable } from "stream";
+import archive from "../../../lib/archive.cjs";
+import leads from "../../../lib/leads.cjs";
+import { matches, normalize } from "../../../lib/search.js";
 
 export const dynamic = "force-dynamic";
 
@@ -14,21 +15,31 @@ function nextTbilisiMorning(now = new Date()) {
 
 let cache;
 
+/**
+ * Keeps compact rows only. Buyers, categories and statuses repeat thousands of times,
+ * so each distinct text is stored once and shared.
+ */
 function load() {
-  if (!cache) {
-    const file = path.join(process.cwd(), "data", "latest.json");
-    cache = JSON.parse(fs.readFileSync(file, "utf8"));
-    const subjectsPath = path.join(process.cwd(), "data", "subjects.json");
-    if (fs.existsSync(subjectsPath)) {
-      const subjects = JSON.parse(fs.readFileSync(subjectsPath, "utf8"));
-      for (const tender of cache.tenders || []) {
-        const text = subjects[tender.id];
-        if (text && (!tender.description || tender.description.length < text.length)) tender.description = text;
-      }
-    }
-  }
+  if (cache) return cache;
+  const pool = new Map();
+  const shared = (value) => {
+    const known = pool.get(value);
+    if (known !== undefined) return known;
+    pool.set(value, value);
+    return value;
+  };
+  const tenders = [];
+  const meta = archive.readRows(process.cwd(), (row) => {
+    for (const key of SHARED_KEYS) if (row[key]) row[key] = shared(row[key]);
+    for (const person of [...(row.bids || []), ...(row.winners || [])]) if (person.name) person.name = shared(person.name);
+    row.time = parseDate(row.announced);
+    tenders.push(row);
+  });
+  cache = { ...meta, tenders, ongoing: tenders.filter((row) => row.ongoing).length };
   return cache;
 }
+
+const SHARED_KEYS = ["title", "status", "buyer", "type", "kind", "participantsNote", "amount"];
 
 function parseDate(value) {
   const match = String(value || "").match(/(\d{1,2})[./](\d{1,2})[./](\d{4})/);
@@ -36,25 +47,10 @@ function parseDate(value) {
   return Date.UTC(Number(match[3]), Number(match[2]) - 1, Number(match[1]));
 }
 
-function parseAmount(value) {
-  const number = Number(String(value || "").replace(/[^\d.]/g, ""));
-  return Number.isFinite(number) ? number : 0;
-}
-
-const haystacks = new WeakMap();
-
-function textOf(tender) {
-  let hay = haystacks.get(tender);
-  if (hay) return hay;
-  hay = haystackOf(tender);
-  haystacks.set(tender, hay);
-  return hay;
-}
-
 function valueOf(tender, key) {
   if (key === "number") return tender.number || "";
-  if (key === "source") return tender.source || "";
-  if (key === "theme") return (tender.themes || []).join(", ");
+  if (key === "source") return sourceOf(tender);
+  if (key === "theme") return (tender.themes || [OTHER_THEME]).join(", ");
   if (key === "status") return tender.status || "";
   if (key === "date") return tender.announced || "";
   if (key === "buyer") return tender.buyer || "";
@@ -78,20 +74,20 @@ function inputDate(value, endOfDay) {
   return endOfDay ? time + 86399999 : time;
 }
 
-function people(list) {
-  return (list || []).map((item) => [item.name, item.code].join(" ")).join(" ");
+const OTHER_THEME = "სხვა";
+
+function sourceOf(tender) {
+  return tender.id.startsWith("spa-") ? "tenders.procurement.gov.ge" : "etenders.ge";
 }
 
 // A winner always took part, so participants also covers winners.
 const FIELD_TEXT = {
   number: (t) => [t.number, t.id],
-  theme: (t) => [(t.themes || []).join(" "), t.title, t.description, t.cpv],
+  theme: (t) => [(t.themes || [OTHER_THEME]).join(" "), t.title, t.description, t.cpv],
   status: (t) => [t.status],
-  buyer: (t) => [t.buyer, t.buyerCode],
-  participants: (t) => [people(t.bids), people(t.winners)],
-  winner: (t) => [people(t.winners)],
-  company: (t) => [t.buyer, t.buyerCode, people(t.bids), people(t.winners)],
 };
+
+const FIELD_KEYS = ["number", "theme", "status", "buyer", "participants", "winner", "company"];
 
 const COMPANY_FIELDS = new Set(["buyer", "participants", "winner", "company"]);
 
@@ -113,19 +109,39 @@ function companyQuery(option) {
   return (kept.length ? kept : tokens).join(" ");
 }
 
-const fieldCache = new WeakMap();
+// Company names repeat a lot, so the cleaned form of each distinct name is remembered.
+const foldedNames = new Map();
+
+function foldName(name) {
+  let value = foldedNames.get(name);
+  if (value === undefined) {
+    value = fold(name);
+    foldedNames.set(name, value);
+  }
+  return value;
+}
+
+function foldedPeople(list) {
+  return (list || []).map((item) => foldName(item.name || "") + " " + (item.code || "")).join(" ");
+}
 
 function fieldText(tender, key) {
-  let entry = fieldCache.get(tender);
-  if (!entry) {
-    entry = {};
-    fieldCache.set(tender, entry);
-  }
-  if (entry[key] === undefined) {
-    const raw = FIELD_TEXT[key](tender).filter(Boolean).join(" ");
-    entry[key] = COMPANY_FIELDS.has(key) ? fold(raw) : normalize(raw);
-  }
-  return entry[key];
+  if (key === "buyer") return foldName(tender.buyer || "") + " " + (tender.buyerCode || "");
+  if (key === "winner") return foldedPeople(tender.winners);
+  if (key === "participants") return foldedPeople(tender.bids) + " " + foldedPeople(tender.winners);
+  if (key === "company") return fieldText(tender, "buyer") + " " + fieldText(tender, "participants");
+  return normalize(FIELD_TEXT[key](tender).filter(Boolean).join(" "));
+}
+
+function textOf(tender) {
+  return normalize(
+    [
+      tender.id, tender.number, tender.title, tender.cpv, tender.description, tender.status, tender.announced, tender.deadline,
+      tender.buyer, tender.buyerCode, tender.amount, tender.type, tender.vat, tender.place, tender.participantsNote,
+      tender.kind ?? "სახელმწიფო შესყიდვა", sourceOf(tender), (tender.themes || [OTHER_THEME]).join(" "),
+      ...[...(tender.bids || []), ...(tender.winners || [])].flatMap((item) => Object.values(item)),
+    ].filter(Boolean).join(" ")
+  );
 }
 
 // "a b" = both words, "a, b" = either one.
@@ -166,7 +182,7 @@ function namesFor(kind) {
       if (!clean || /^\d+$/.test(clean)) return;
       map.set(clean, (map.get(clean) || 0) + 1);
     };
-    for (const tender of load().tenders || []) {
+    for (const tender of load().tenders) {
       add(nameIndex.buyer, tender.buyer);
       for (const bid of tender.bids || []) add(nameIndex.participants, bid.name);
       for (const winner of tender.winners || []) {
@@ -175,7 +191,7 @@ function namesFor(kind) {
       }
     }
     for (const key of Object.keys(nameIndex)) {
-      nameIndex[key] = [...nameIndex[key].entries()].map(([name, count]) => ({ name, count, folded: fold(name) })).sort((a, b) => b.count - a.count);
+      nameIndex[key] = [...nameIndex[key].entries()].map(([name, count]) => ({ name, count, folded: foldName(name) })).sort((a, b) => b.count - a.count);
     }
   }
   return nameIndex[kind] || [];
@@ -201,7 +217,7 @@ function advancedFrom(params) {
     amin: params.get("amin") !== null && params.get("amin") !== "" ? Number(params.get("amin")) : null,
     amax: params.get("amax") !== null && params.get("amax") !== "" ? Number(params.get("amax")) : null,
   };
-  for (const key of Object.keys(FIELD_TEXT)) {
+  for (const key of FIELD_KEYS) {
     const value = normalize(params.get("f_" + key) || "");
     if (value) adv.fields[key] = value;
   }
@@ -219,10 +235,10 @@ function advancedFrom(params) {
 }
 
 function advancedMatch(tender, adv) {
-  if (adv.source === "etenders" && tender.source !== "etenders.ge") return false;
-  if (adv.source === "state" && tender.source === "etenders.ge") return false;
+  if (adv.source === "etenders" && sourceOf(tender) !== "etenders.ge") return false;
+  if (adv.source === "state" && sourceOf(tender) === "etenders.ge") return false;
   if (adv.from !== null || adv.to !== null) {
-    const time = parseDate(tender.announced);
+    const time = tender.time;
     if (!time) return false;
     if (adv.from !== null && time < adv.from) return false;
     if (adv.to !== null && time > adv.to) return false;
@@ -275,29 +291,28 @@ function exportRow(tender) {
   ];
 }
 
-// Exports are streamed: Vercel caps plain function responses at 4.5 MB, streams are not capped.
-function streamed(body) {
-  const bytes = Buffer.isBuffer(body) ? body : Buffer.from(body, "utf8");
-  const size = 256 * 1024;
-  let offset = 0;
-  return new ReadableStream({
-    pull(controller) {
-      if (offset >= bytes.length) {
-        controller.close();
-        return;
-      }
-      controller.enqueue(new Uint8Array(bytes.subarray(offset, offset + size)));
-      offset += size;
-    },
-  });
+// Exports are written row by row: Vercel caps plain responses at 4.5 MB, and a finished
+// Excel file built in memory needed about 1 GB.
+function streamed(chunks) {
+  return Readable.toWeb(Readable.from(chunks, { objectMode: false }));
+}
+
+const CHUNK_ROWS = 500;
+
+/** Joins rows into larger pieces, so each network write carries a few hundred rows. */
+function* inChunks(tenders, render) {
+  for (let i = 0; i < tenders.length; i += CHUNK_ROWS) {
+    yield Buffer.from(tenders.slice(i, i + CHUNK_ROWS).map((row, k) => render(archive.expand(row), i + k)).join(""), "utf8");
+  }
+}
+
+function* csvChunks(tenders) {
+  yield Buffer.from("\uFEFF" + EXPORT_HEADER.join(",") + "\n", "utf8");
+  yield* inChunks(tenders, (tender) => exportRow(tender).map((value) => `"${String(value ?? "").replace(/"/g, '""')}"`).join(",") + "\n");
 }
 
 function csvResponse(tenders) {
-  const lines = [EXPORT_HEADER.join(",")];
-  for (const tender of tenders) {
-    lines.push(exportRow(tender).map((value) => `"${String(value ?? "").replace(/"/g, '""')}"`).join(","));
-  }
-  return new Response(streamed("\uFEFF" + lines.join("\n")), {
+  return new Response(streamed(csvChunks(tenders)), {
     headers: {
       "Content-Type": "text/csv; charset=utf-8",
       "Content-Disposition": "attachment; filename=tenderebi.csv",
@@ -316,53 +331,77 @@ const CRC_TABLE = (() => {
   return table;
 })();
 
-function crc32(buffer) {
-  let crc = 0xffffffff;
+function crcOf(crc, buffer) {
   for (let i = 0; i < buffer.length; i++) crc = CRC_TABLE[(crc ^ buffer[i]) & 0xff] ^ (crc >>> 8);
-  return (crc ^ 0xffffffff) >>> 0;
+  return crc;
 }
 
-function zip(files) {
-  const locals = [];
+/** Streams a zip. Sizes are only known afterwards, so they follow each file (flag bit 3). */
+async function* zipChunks(files) {
+  const FLAGS = 0x0808;
   const centrals = [];
   let offset = 0;
   for (const file of files) {
     const name = Buffer.from(file.name, "utf8");
-    const data = Buffer.isBuffer(file.data) ? file.data : Buffer.from(file.data, "utf8");
-    const packed = zlib.deflateRawSync(data);
-    const crc = crc32(data);
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
     local.writeUInt16LE(20, 4);
-    local.writeUInt16LE(0x0800, 6);
+    local.writeUInt16LE(FLAGS, 6);
     local.writeUInt16LE(8, 8);
-    local.writeUInt32LE(crc, 14);
-    local.writeUInt32LE(packed.length, 18);
-    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(0x21, 12);
     local.writeUInt16LE(name.length, 26);
-    locals.push(local, name, packed);
+    yield Buffer.concat([local, name]);
+
+    let crc = 0xffffffff;
+    let size = 0;
+    let packedSize = 0;
+    const source = typeof file.data === "string" ? [Buffer.from(file.data, "utf8")] : file.data;
+    const counted = (function* () {
+      for (const chunk of source) {
+        crc = crcOf(crc, chunk);
+        size += chunk.length;
+        yield chunk;
+      }
+    })();
+    const input = Readable.from(counted, { objectMode: false });
+    const deflate = zlib.createDeflateRaw();
+    input.on("error", (err) => deflate.destroy(err));
+    for await (const packed of input.pipe(deflate)) {
+      packedSize += packed.length;
+      yield packed;
+    }
+    crc = (crc ^ 0xffffffff) >>> 0;
+
+    const after = Buffer.alloc(16);
+    after.writeUInt32LE(0x08074b50, 0);
+    after.writeUInt32LE(crc, 4);
+    after.writeUInt32LE(packedSize, 8);
+    after.writeUInt32LE(size, 12);
+    yield after;
+
     const central = Buffer.alloc(46);
     central.writeUInt32LE(0x02014b50, 0);
     central.writeUInt16LE(20, 4);
     central.writeUInt16LE(20, 6);
-    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(FLAGS, 8);
     central.writeUInt16LE(8, 10);
+    central.writeUInt16LE(0x21, 14);
     central.writeUInt32LE(crc, 16);
-    central.writeUInt32LE(packed.length, 20);
-    central.writeUInt32LE(data.length, 24);
+    central.writeUInt32LE(packedSize, 20);
+    central.writeUInt32LE(size, 24);
     central.writeUInt16LE(name.length, 28);
     central.writeUInt32LE(offset, 42);
     centrals.push(central, name);
-    offset += 30 + name.length + packed.length;
+    offset += 30 + name.length + packedSize + 16;
   }
-  const centralSize = centrals.reduce((sum, part) => sum + part.length, 0);
+  const directory = Buffer.concat(centrals);
   const end = Buffer.alloc(22);
   end.writeUInt32LE(0x06054b50, 0);
   end.writeUInt16LE(files.length, 8);
   end.writeUInt16LE(files.length, 10);
-  end.writeUInt32LE(centralSize, 12);
+  end.writeUInt32LE(directory.length, 12);
   end.writeUInt32LE(offset, 16);
-  return Buffer.concat([...locals, ...centrals, end]);
+  yield Buffer.concat([directory, end]);
 }
 
 function xml(value) {
@@ -382,33 +421,37 @@ function columnName(index) {
 
 const XLSX_WIDTHS = [16, 12, 16, 24, 16, 16, 36, 18, 14, 36, 32, 16, 24, 40, 40, 60];
 
-function xlsxResponse(tenders) {
-  const rows = [EXPORT_HEADER, ...tenders.map(exportRow)];
-  const body = rows
-    .map((row, r) => {
-      const cells = row
-        .map((value, c) => {
-          const ref = columnName(c) + (r + 1);
-          if (r > 0 && typeof value === "number" && Number.isFinite(value)) return `<c r="${ref}" s="2"><v>${value}</v></c>`;
-          if (value === null || value === undefined || value === "") return "";
-          return `<c r="${ref}" t="inlineStr"${r === 0 ? ' s="1"' : ""}><is><t xml:space="preserve">${xml(value)}</t></is></c>`;
-        })
-        .join("");
-      return `<row r="${r + 1}">${cells}</row>`;
+function sheetRow(values, r) {
+  const cells = values
+    .map((value, c) => {
+      const ref = columnName(c) + (r + 1);
+      if (r > 0 && typeof value === "number" && Number.isFinite(value)) return `<c r="${ref}" s="2"><v>${value}</v></c>`;
+      if (value === null || value === undefined || value === "") return "";
+      return `<c r="${ref}" t="inlineStr"${r === 0 ? ' s="1"' : ""}><is><t xml:space="preserve">${xml(value)}</t></is></c>`;
     })
     .join("");
-  const last = columnName(EXPORT_HEADER.length - 1) + rows.length;
+  return `<row r="${r + 1}">${cells}</row>`;
+}
+
+function* sheetChunks(tenders, last) {
   const cols = XLSX_WIDTHS.map((width, i) => `<col min="${i + 1}" max="${i + 1}" width="${width}" customWidth="1"/>`).join("");
-  const sheet = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:${last}"/><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${cols}</cols><sheetData>${body}</sheetData><autoFilter ref="A1:${last}"/></worksheet>`;
+  yield Buffer.from(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:${last}"/><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${cols}</cols><sheetData>${sheetRow(EXPORT_HEADER, 0)}`, "utf8");
+  yield* inChunks(tenders, (tender, i) => sheetRow(exportRow(tender), i + 1));
+  yield Buffer.from(`</sheetData><autoFilter ref="A1:${last}"/></worksheet>`, "utf8");
+}
+
+function xlsxResponse(tenders) {
+  const rowCount = tenders.length + 1;
+  const last = columnName(EXPORT_HEADER.length - 1) + rowCount;
   const files = [
     { name: "[Content_Types].xml", data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>' },
     { name: "_rels/.rels", data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>' },
-    { name: "xl/workbook.xml", data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="ტენდერები" sheetId="1" r:id="rId1"/></sheets><definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">'ტენდერები'!$A$1:$${columnName(EXPORT_HEADER.length - 1)}$${rows.length}</definedName></definedNames></workbook>` },
+    { name: "xl/workbook.xml", data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="ტენდერები" sheetId="1" r:id="rId1"/></sheets><definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">'ტენდერები'!$A$1:$${columnName(EXPORT_HEADER.length - 1)}$${rowCount}</definedName></definedNames></workbook>` },
     { name: "xl/_rels/workbook.xml.rels", data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>' },
     { name: "xl/styles.xml", data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0.00"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Sylfaen"/></font><font><b/><sz val="11"/><name val="Sylfaen"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE8EEF5"/></patternFill></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="3"><xf xfId="0"/><xf xfId="0" fontId="1" fillId="2" applyFont="1" applyFill="1"/><xf xfId="0" numFmtId="164" applyNumberFormat="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>' },
-    { name: "xl/worksheets/sheet1.xml", data: sheet },
+    { name: "xl/worksheets/sheet1.xml", data: sheetChunks(tenders, last) },
   ];
-  return new Response(streamed(zip(files)), {
+  return new Response(streamed(zipChunks(files)), {
     headers: {
       "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       "Content-Disposition": "attachment; filename=tenderebi.xlsx",
@@ -423,7 +466,7 @@ function html(value) {
 const PRINT_LIMIT = 3000;
 
 function printResponse(tenders, summary) {
-  const shown = tenders.slice(0, PRINT_LIMIT);
+  const shown = tenders.slice(0, PRINT_LIMIT).map(archive.expand);
   const rows = shown
     .map((t) => {
       const theme = t.description || t.title || (t.themes || []).join(", ");
@@ -456,7 +499,7 @@ ${more}
 <table><thead><tr><th>ნომერი</th><th>საიტი</th><th>თემა</th><th>სტატუსი</th><th>გამოცხადება</th><th>ვადა</th><th>შემსყიდველი</th><th>თანხა</th><th>მონაწილეები</th><th>გამარჯვებული</th></tr></thead><tbody>${rows}</tbody></table>
 <script>window.addEventListener("load", function () { setTimeout(function () { window.print(); }, 300); });</script>
 </body></html>`;
-  return new Response(streamed(page), { headers: { "Content-Type": "text/html; charset=utf-8" } });
+  return new Response(streamed([Buffer.from(page, "utf8")]), { headers: { "Content-Type": "text/html; charset=utf-8" } });
 }
 
 const FILTER_LABELS = {
@@ -480,6 +523,8 @@ function filterSummary(params) {
   const mode = params.get("mode");
   if (mode === "open") parts.push("მიმდინარე");
   else if (mode === "done") parts.push("დასრულებული");
+  else if (mode === "new") parts.push("ახალი, ბოლო 7 დღე");
+  else if (mode === "won") parts.push("ახალი გამარჯვებულები");
   for (const [key, label] of Object.entries(FILTER_LABELS)) {
     const value = (params.get(key) || "").trim();
     if (value) parts.push(label + ": " + value);
@@ -495,75 +540,18 @@ function exportResponse(format, tenders, params) {
 
 const EXPORT_FORMATS = new Set(["csv", "xlsx", "print"]);
 
-const SORTS = {
-  date: "announced_on",
-  amount: "amount_value",
-  number: "number",
-  source: "source",
-  theme: "theme",
-  status: "status",
-  buyer: "buyer",
-  winner: "winner_name",
-};
+const collator = new Intl.Collator("ka");
 
-async function supabaseRead(request) {
-  const base = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-  if (!base || !key) return null;
-  const params = new URL(request.url).searchParams;
-  const q = (params.get("q") || "").trim().toLowerCase().replace(/[%,()*]/g, " ");
-  const mode = params.get("mode") || "all";
-  const sort = SORTS[params.get("sort")] || "announced_on";
-  const dir = params.get("dir") === "asc" ? "asc" : "desc";
-  const page = Math.max(1, Number(params.get("page") || 1));
-  const filters = [];
-  if (mode === "open") filters.push("ongoing=eq.true");
-  else if (mode === "done") filters.push("ongoing=eq.false");
-  for (const word of q.trim().split(/\s+/).filter(Boolean)) {
-    const folded = word.replace(/(ებისა|ებში|ებზე|ების|ები|ისა|ის|ით|ზე|ში|სა|ს|ი)$/u, "");
-    const stem = folded.length >= 4 ? folded : word;
-    filters.push("haystack=ilike.*" + encodeURIComponent(stem) + "*");
-  }
-  const filter = filters.length ? "&" + filters.join("&") : "";
-  const headers = { apikey: key, Authorization: "Bearer " + key, Prefer: "count=exact" };
-  async function count(extra) {
-    const res = await fetch(base + "/rest/v1/tenders?select=id&limit=1" + extra, { headers });
-    if (!res.ok) return null;
-    const total = Number((res.headers.get("content-range") || "").split("/")[1]);
-    return Number.isFinite(total) ? total : null;
-  }
-  const all = await count("");
-  if (all === null) return null;
-  const ongoing = (await count("&ongoing=eq.true")) || 0;
-  const order = "&order=" + sort + "." + dir + ".nullslast";
-  const format = params.get("format");
-  if (EXPORT_FORMATS.has(format)) {
-    const tenders = [];
-    for (let offset = 0; offset < 100000; offset += 1000) {
-      const res = await fetch(base + "/rest/v1/tenders?select=payload" + filter + order + "&limit=1000&offset=" + offset, { headers });
-      if (!res.ok) return null;
-      const chunk = await res.json();
-      for (const row of chunk) tenders.push(row.payload);
-      if (chunk.length < 1000) break;
-    }
-    return exportResponse(format, tenders, params);
-  }
-  const total = await count(filter);
-  const start = (page - 1) * 60;
-  const res = await fetch(base + "/rest/v1/tenders?select=payload,synced_at" + filter + order + "&limit=60&offset=" + start, { headers });
-  if (!res.ok || total === null) return null;
-  const data = await res.json();
-  const updated = data.reduce((latest, row) => (row.synced_at > latest ? row.synced_at : latest), "");
-  return Response.json({
-    total,
-    all,
-    ongoing,
-    updated,
-    nextUpdate: nextTbilisiMorning(),
-    page,
-    pages: Math.max(1, Math.ceil(total / 60)),
-    rows: data.map((row) => row.payload),
-  });
+/** Sort keys are computed once per row. Equal rows go newest registration first. */
+function sorted(rows, sort, dir, bySigned) {
+  const keyOf =
+    sort === "date" ? (row) => (bySigned && leads.signedTime(row)) || row.time : sort === "amount" ? (row) => amountNumber(row.amount) || 0 : (row) => valueOf(row, sort);
+  const compare = sort === "date" || sort === "amount" ? (a, b) => a - b : collator.compare;
+  const idNumber = (row) => Number(row.id.replace(/\D/g, "")) || 0;
+  return rows
+    .map((row) => ({ row, key: keyOf(row), id: idNumber(row) }))
+    .sort((a, b) => compare(a.key, b.key) * dir || b.id - a.id)
+    .map((item) => item.row);
 }
 
 export async function GET(request) {
@@ -573,41 +561,31 @@ export async function GET(request) {
   }
   const q = normalize(params.get("q") || "");
   const adv = advancedFrom(params);
-  if (!q && !adv.active) {
-    try {
-      const live = await supabaseRead(request);
-      if (live) return live;
-    } catch (err) {
-      console.error(err);
-    }
-  }
   const mode = params.get("mode") || "all";
   const sort = params.get("sort") || "date";
   const dir = params.get("dir") === "asc" ? 1 : -1;
   const page = Math.max(1, Number(params.get("page") || 1));
   const size = 60;
   const data = load();
-  let rows = data.tenders || [];
+  let rows = data.tenders;
   if (mode === "open") rows = rows.filter((tender) => tender.ongoing);
   else if (mode === "done") rows = rows.filter((tender) => !tender.ongoing);
+  else if (mode === "new") rows = rows.filter((tender) => leads.isNew(tender));
+  else if (mode === "won") rows = rows.filter((tender) => leads.isLead(tender));
   if (q) rows = rows.filter((tender) => fieldMatches(textOf(tender), q) || companyMatches(fieldText(tender, "company"), q));
   if (adv.active) rows = rows.filter((tender) => advancedMatch(tender, adv));
-  rows = rows.slice().sort((a, b) => {
-    if (sort === "date") return (parseDate(a.announced) - parseDate(b.announced)) * dir;
-    if (sort === "amount") return ((amountNumber(a.amount) || 0) - (amountNumber(b.amount) || 0)) * dir;
-    return valueOf(a, sort).localeCompare(valueOf(b, sort), "ka") * dir;
-  });
+  rows = sorted(rows, sort, dir, mode === "won");
   const start = (page - 1) * size;
   const format = params.get("format");
   if (EXPORT_FORMATS.has(format)) return exportResponse(format, rows, params);
   return Response.json({
     total: rows.length,
-    all: (data.tenders || []).length,
-    ongoing: (data.tenders || []).filter((tender) => tender.ongoing).length,
+    all: data.tenders.length,
+    ongoing: data.ongoing,
     updated: data.updated || "",
     nextUpdate: nextTbilisiMorning(),
     page,
     pages: Math.max(1, Math.ceil(rows.length / size)),
-    rows: rows.slice(start, start + size),
+    rows: rows.slice(start, start + size).map(archive.expand),
   });
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import leads from "../lib/leads.cjs";
 
 const COLUMNS = [
   { key: "number", label: "ნომერი" },
@@ -13,6 +14,13 @@ const COLUMNS = [
   { key: "participants", label: "მონაწილეები" },
   { key: "winner", label: "გამარჯვებული" },
 ];
+
+/** Lowest bidder while the winner is chosen but not published. Can differ: a bidder may be disqualified. */
+function lowestBid(tender) {
+  if (!leads.CHOSEN.has(tender.status)) return null;
+  const priced = (tender.bids || []).filter((bid) => Number(bid.lastAmount) > 0);
+  return priced.sort((a, b) => Number(a.lastAmount) - Number(b.lastAmount))[0] || null;
+}
 
 function cell(tender, key) {
   return String(rawCell(tender, key) ?? "").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
@@ -27,7 +35,12 @@ function rawCell(tender, key) {
   if (key === "buyer") return tender.buyer || "";
   if (key === "amount") return tender.amount || "";
   if (key === "participants") return (tender.bids || []).map((bid) => bid.name).filter(Boolean).join(", ") || tender.participantsNote || "";
-  if (key === "winner") return (tender.winners || []).map((winner) => winner.name).filter(Boolean).join(", ");
+  if (key === "winner") {
+    const winners = (tender.winners || []).filter((winner) => winner.name);
+    if (winners.length) return winners.map((winner) => [winner.name, winner.phone].filter(Boolean).join(" · ")).join(", ");
+    const lowest = lowestBid(tender);
+    return lowest ? "სავარაუდო (დაბალი ფასი): " + [lowest.name, lowest.phone].filter(Boolean).join(" · ") : "";
+  }
   return "";
 }
 
@@ -250,6 +263,8 @@ export default function Board() {
         <button type="button" className={mode === "all" ? "on" : ""} onClick={() => setMode("all")}>ყველა</button>
         <button type="button" className={mode === "open" ? "on" : ""} onClick={() => setMode("open")}>მიმდინარე</button>
         <button type="button" className={mode === "done" ? "on" : ""} onClick={() => setMode("done")}>დასრულებული</button>
+        <button type="button" className={mode === "new" ? "on" : ""} onClick={() => setMode("new")} title="გამოცხადდა ბოლო 7 დღეში">ახალი</button>
+        <button type="button" className={mode === "won" ? "on" : ""} onClick={() => setMode("won")} title="გამარჯვებული შერჩეულია, ან ხელშეკრულება ბოლო 30 დღეში გამოქვეყნდა">ახალი გამარჯვებულები</button>
         <button type="button" className={showAdv || advCount ? "adv-toggle on" : "adv-toggle"} onClick={() => setShowAdv(!showAdv)} aria-expanded={showAdv}>
           გაფართოებული ძიება{advCount ? ` (${advCount})` : ""} {showAdv ? "▴" : "▾"}
         </button>
@@ -495,12 +510,17 @@ function Detail({ tender, onClose }) {
           {tender.winners.map((winner) => (
             <li key={winner.name + (winner.amount || "")}>
               <b>{winner.name}</b> {winner.code ? `· ${winner.code}` : ""} {winner.amount ? `· ${winner.amount}` : ""}
+              {winner.signed ? <div>ხელშეკრულება: {winner.signed}{winner.period ? ` · მოქმედებს: ${winner.period}` : ""}</div> : null}
               {contactLine(winner) ? <div>{contactLine(winner)}</div> : null}
             </li>
           ))}
         </ul>
       ) : (
-        <p>{tender.ongoing ? "ჯერ არ არის." : "საჯაროდ არ ჩანს."}</p>
+        <p>
+          {lowestBid(tender)
+            ? `ჯერ არ გამოქვეყნებულა. ყველაზე დაბალი ფასი: ${lowestBid(tender).name}. შეიძლება სხვამ გაიმარჯვა, თუ ეს კომპანია დისკვალიფიცირდა.`
+            : tender.ongoing ? "ჯერ არ არის." : "საჯაროდ არ ჩანს."}
+        </p>
       )}
     </aside>
   );

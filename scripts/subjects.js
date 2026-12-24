@@ -6,9 +6,8 @@ const fs = require("fs");
 const path = require("path");
 
 const ROOT = path.join(__dirname, "..");
-const LATEST = path.join(ROOT, "data", "latest.json");
+const { loadArchive, saveArchive } = require("../lib/archive.cjs");
 const JSONL = path.join(ROOT, "data", "subjects.jsonl");
-const OUT = path.join(ROOT, "data", "subjects.json");
 const CAP = 4000;
 const UA = "Mozilla/5.0";
 
@@ -21,27 +20,21 @@ function strip(html) {
     .trim();
 }
 
-function latestTexts() {
+function fetchedTexts() {
   const map = new Map();
-  if (fs.existsSync(OUT)) {
-    for (const [id, text] of Object.entries(JSON.parse(fs.readFileSync(OUT, "utf8")))) map.set(id, text);
-  }
   if (!fs.existsSync(JSONL)) return map;
   for (const line of fs.readFileSync(JSONL, "utf8").split("\n")) {
-    if (!line) continue;
     const tab = line.indexOf("\t");
     if (tab > 0) map.set(line.slice(0, tab), line.slice(tab + 1));
   }
   return map;
 }
 
-function doneIds() {
-  const ids = new Set();
-  for (const [id, text] of latestTexts()) {
-    if (id.startsWith("spa-") && text.length === 500) continue;
-    ids.add(id);
-  }
-  return ids;
+function needsText(tender) {
+  const text = tender.description || "";
+  if (text.length > 500) return false;
+  // Early runs cut state texts at 500 characters, so those are fetched again.
+  return !tender.subjectSaved || (tender.id.startsWith("spa-") && text.length === 500);
 }
 
 function etText(html) {
@@ -118,34 +111,25 @@ async function worker(queue) {
       continue;
     }
     await writeLine(id, text);
-    if (text.includes("გაბიონ")) console.log("gabion", id, text.slice(0, 100));
     if (queue.length % 500 === 0) console.log("left", queue.length);
   }
 }
 
-function compile() {
-  const subjects = Object.fromEntries(latestTexts());
-  fs.writeFileSync(OUT, JSON.stringify(subjects));
-  const gabion = Object.values(subjects).filter((text) => text.includes("გაბიონ")).length;
-  console.log("subjects", Object.keys(subjects).length, "gabion", gabion, "bytes", fs.statSync(OUT).size);
-}
-
 async function main() {
-  const data = JSON.parse(fs.readFileSync(LATEST, "utf8"));
-  const seen = doneIds();
-  for (const tender of data.tenders) {
-    if (seen.has(tender.id)) continue;
-    if (tender.description && tender.description.length > 500) {
-      await writeLine(tender.id, tender.description.slice(0, CAP));
-      seen.add(tender.id);
-    }
+  const queue = loadArchive(ROOT).tenders.filter(needsText).map((tender) => tender.id);
+  console.log("todo", queue.length);
+  if (!queue.length) return;
+  await Promise.all(Array.from({ length: 20 }, () => worker(queue)));
+  const texts = fetchedTexts();
+  const payload = loadArchive(ROOT);
+  for (const tender of payload.tenders) {
+    const text = texts.get(tender.id);
+    if (text === undefined) continue;
+    if (text.length > tender.description.length) tender.description = text;
+    tender.subjectSaved = true;
   }
-  const queue = data.tenders.filter((tender) => !seen.has(tender.id)).map((tender) => tender.id);
-  console.log("todo", queue.length, "already", seen.size);
-  if (queue.length) {
-    await Promise.all(Array.from({ length: 20 }, () => worker(queue)));
-  }
-  compile();
+  saveArchive(ROOT, payload);
+  console.log("subjects saved", texts.size);
 }
 
 main().catch((err) => {

@@ -1,13 +1,13 @@
 /**
- * Morning merge: every tender whose registration date is in the last 3 days.
- * Keeps the full archive already stored in data/latest.json.
+ * Nightly merge of recently registered tenders into data/archive.
+ * The window is wider than a day because statuses and winners change for weeks after publication.
+ * Window in days: REFRESH_DAYS, else 120 on Sundays and 45 on other days.
  */
-const fs = require("fs");
 const path = require("path");
 const { spawnSync } = require("child_process");
 
 const ROOT = path.join(__dirname, "..");
-const LATEST = path.join(ROOT, "data", "latest.json");
+const { loadArchive, saveArchive } = require("../lib/archive.cjs");
 
 function tbilisiParts() {
   const parts = new Intl.DateTimeFormat("en-GB", {
@@ -40,17 +40,23 @@ function stamp() {
   return `${get("day")}.${get("month")}.${get("year")} ${get("hour")}:${get("minute")} (თბილისი)`;
 }
 
+function refreshDays(today) {
+  const asked = Number(process.env.REFRESH_DAYS);
+  if (Number.isInteger(asked) && asked > 0) return asked;
+  return today.getDay() === 0 ? 120 : 45;
+}
+
 async function main() {
   const now = tbilisiParts();
   const tillDate = new Date(now.year, now.month - 1, now.day);
   const fromDate = new Date(tillDate);
-  fromDate.setDate(fromDate.getDate() - 3);
+  fromDate.setDate(fromDate.getDate() - refreshDays(tillDate));
   process.env.DAILY_FROM = format(fromDate);
   process.env.DAILY_TILL = format(tillDate);
   process.env.DAILY_STAMP = stamp();
-  const before = fs.existsSync(LATEST) ? JSON.parse(fs.readFileSync(LATEST, "utf8")).tenders.length : 0;
+  const existing = loadArchive(ROOT);
+  const before = existing.tenders.length;
   if (process.env.SKIP_IF_UPDATED_TODAY === "1" && before) {
-    const existing = JSON.parse(fs.readFileSync(LATEST, "utf8"));
     const today = process.env.DAILY_STAMP.slice(0, 10);
     if (String(existing.updated || "").startsWith(today)) {
       console.log("already updated today", existing.updated);
@@ -63,14 +69,14 @@ async function main() {
     env: process.env,
   });
   if (result.status) process.exit(result.status);
-  const payload = JSON.parse(fs.readFileSync(LATEST, "utf8"));
+  const payload = loadArchive(ROOT);
   if (payload.tenders.length < before) {
     console.error("refusing to shrink the archive", before, "->", payload.tenders.length);
     process.exit(1);
   }
   payload.updated = stamp();
   if (!payload.till || payload.till === "15.12.2026") payload.till = process.env.DAILY_TILL;
-  fs.writeFileSync(LATEST, JSON.stringify(payload));
+  saveArchive(ROOT, payload);
   console.log("daily added", payload.tenders.length - before, "total", payload.tenders.length, "updated", payload.updated);
 }
 

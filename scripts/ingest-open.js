@@ -1,12 +1,11 @@
 /**
  * Pull every in-progress state tender (all categories) and recent etenders
- * listings, then merge them into data/latest.json without dropping richer rows.
+ * listings, then merge them into data/archive without dropping richer rows.
  */
-const fs = require("fs");
 const path = require("path");
 
 const ROOT = path.join(__dirname, "..");
-const LATEST = path.join(ROOT, "data", "latest.json");
+const { loadArchive, saveArchive } = require("../lib/archive.cjs");
 const SPA = "https://tenders.procurement.gov.ge/public/";
 const UA = "Mozilla/5.0 (compatible; TenderWatch/1.0)";
 
@@ -244,7 +243,7 @@ function merge(existing, incoming) {
 }
 
 async function main() {
-  const current = JSON.parse(fs.readFileSync(LATEST, "utf8"));
+  const current = loadArchive(ROOT);
   const jar = new Jar();
   await request(SPA + "?lang=ge", { jar });
   const till = "15.12.2026";
@@ -271,7 +270,7 @@ async function main() {
     updated: stamp.replace(",", "") + " (თბილისი)",
     tenders: merged.tenders,
   };
-  fs.writeFileSync(LATEST, JSON.stringify(payload));
+  saveArchive(ROOT, payload);
   console.log("total", payload.tenders.length, "added", merged.added, "ongoing", payload.tenders.filter((t) => t.ongoing).length);
 }
 
