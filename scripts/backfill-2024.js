@@ -4,11 +4,11 @@
  */
 const fs = require("fs");
 const path = require("path");
+const { loadArchive, saveArchive } = require("../lib/archive.cjs");
 
 const ROOT = path.join(__dirname, "..");
 const DAILY = process.argv.includes("--daily");
 const PARTS = path.join(ROOT, "data", DAILY ? "parts-daily" : "parts");
-const LATEST = path.join(ROOT, "data", "latest.json");
 const SPA = "https://tenders.procurement.gov.ge/public/";
 const UA = "Mozilla/5.0 (compatible; TenderWatch/1.0)";
 const TILL = "15.12.2026";
@@ -182,6 +182,14 @@ function parseSpaList(html) {
   return rows;
 }
 
+/** Waits until everything is on disk, so compile() never reads a half-written file. */
+function finish(stream) {
+  return new Promise((resolve, reject) => {
+    stream.on("error", reject);
+    stream.end(resolve);
+  });
+}
+
 async function crawlSpa(chunk) {
   const file = path.join(PARTS, chunk.id + ".jsonl");
   const mark = path.join(PARTS, chunk.id + ".done");
@@ -232,7 +240,7 @@ async function crawlSpa(chunk) {
       console.log(" ", chunk.id, page + "/" + pager.pages);
     }
   }
-  out.end();
+  await finish(out);
   fs.writeFileSync(mark, "ok");
   console.log("done", chunk.id, pager.records);
 }
@@ -300,7 +308,7 @@ async function crawlEt(kind, pathName) {
     const maxPg = Math.max(0, ...[...html.matchAll(/[?&]pg=(\d+)/g)].map((m) => Number(m[1])));
     if (page >= maxPg) break;
   }
-  out.end();
+  await finish(out);
   fs.writeFileSync(mark, "ok");
 }
 
@@ -321,9 +329,7 @@ async function pool(items, size, fn) {
 
 function compile() {
   const byId = new Map();
-  if (fs.existsSync(LATEST)) {
-    for (const tender of JSON.parse(fs.readFileSync(LATEST, "utf8")).tenders || []) byId.set(tender.id, tender);
-  }
+  for (const tender of loadArchive(ROOT).tenders) byId.set(tender.id, tender);
   let fresh = 0;
   for (const name of fs.readdirSync(PARTS)) {
     if (!name.endsWith(".jsonl")) continue;
@@ -345,7 +351,7 @@ function compile() {
       if (row.title && !row.title.startsWith("გამარჯვებული")) prev.title = row.title;
       if (!(prev.winners || []).length && (row.winners || []).length) prev.winners = row.winners;
       if (row.cpv && !row.cpv.startsWith("გამარჯვებული")) prev.cpv = row.cpv;
-      if (!prev.participantsNote) prev.participantsNote = row.participantsNote;
+      if (row.participantsNote) prev.participantsNote = row.participantsNote;
     }
   }
   const tenders = [...byId.values()].filter((tender) => yearOf(tender.announced) >= 2025);
@@ -355,7 +361,7 @@ function compile() {
     till: process.env.DAILY_TILL || TILL,
     tenders,
   };
-  fs.writeFileSync(LATEST, JSON.stringify(payload));
+  saveArchive(ROOT, payload);
   console.log("compiled", tenders.length, "seen lines", fresh, "ongoing", tenders.filter((t) => t.ongoing).length);
 }
 
@@ -366,6 +372,9 @@ async function main() {
   if (left.length) {
     console.log("retry", left.map((chunk) => chunk.id).join(" "));
     await pool(left, 4, crawlSpa);
+    const failed = left.filter((chunk) => !fs.existsSync(path.join(PARTS, chunk.id + ".done")));
+    // Stop before the archive is stamped as updated, so the next backup run tries again.
+    if (failed.length) throw new Error("source did not answer for: " + failed.map((chunk) => chunk.id).join(" "));
   }
   await pool(
     [

@@ -2,7 +2,7 @@
 const nextConfig = {
   reactStrictMode: true,
   outputFileTracingIncludes: {
-    "/api/tenders": ["./data/latest.json", "./data/subjects.json"],
+    "/api/tenders": ["./data/archive/**", "./data/latest.json", "./data/subjects.json"],
   },
 };
 

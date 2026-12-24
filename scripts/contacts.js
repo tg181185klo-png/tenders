@@ -1,8 +1,7 @@
-const fs = require("fs");
 const path = require("path");
 
 const ROOT = path.join(__dirname, "..");
-const LATEST = path.join(ROOT, "data", "latest.json");
+const { loadArchive, saveArchive } = require("../lib/archive.cjs");
 const SPA = "https://tenders.procurement.gov.ge/public/";
 const UA = "Mozilla/5.0 (compatible; TenderWatch/1.0)";
 
@@ -68,7 +67,7 @@ async function pool(items, size, fn) {
 }
 
 async function main() {
-  const payload = JSON.parse(fs.readFileSync(LATEST, "utf8"));
+  const payload = loadArchive(ROOT);
   const targets = payload.tenders.filter(
     (tender) => String(tender.id).startsWith("spa-") && (tender.winners || []).length && !(tender.winners[0] || {}).phone
   );
@@ -94,7 +93,7 @@ async function main() {
       console.log("fail", tender.id, err.message);
     }
   });
-  fs.writeFileSync(LATEST, JSON.stringify(payload));
+  saveArchive(ROOT, payload);
   console.log("filled", filled, "profiles", cache.size);
 }
 
