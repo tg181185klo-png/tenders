@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import ColumnFilter from "./column-filter.js";
 
 const COLUMNS = [
   { key: "number", label: "ნომერი" },
@@ -150,11 +151,13 @@ function activeCount(adv) {
 }
 
 function readUrl() {
-  if (typeof window === "undefined") return { q: "", mode: "all", adv: EMPTY_ADV };
+  if (typeof window === "undefined") return { q: "", mode: "all", adv: EMPTY_ADV, filters: {} };
   const params = new URLSearchParams(window.location.search);
   const adv = { ...EMPTY_ADV };
   for (const key of Object.keys(EMPTY_ADV)) adv[key] = params.get(key) || "";
-  return { q: params.get("q") || "", mode: params.get("mode") || "all", adv };
+  const filters = {};
+  for (const { key } of COLUMNS) if (params.get("c_" + key)) filters[key] = params.get("c_" + key);
+  return { q: params.get("q") || "", mode: params.get("mode") || "all", adv, filters };
 }
 
 function contactLine(item) {
@@ -180,6 +183,8 @@ export default function Board() {
   const [layout, setLayout] = useState(DEFAULT_LAYOUT);
   const [showColumns, setShowColumns] = useState(false);
   const [drop, setDrop] = useState(null);
+  const [filters, setFilters] = useState({});
+  const [openFilter, setOpenFilter] = useState(null);
   const headRow = useRef(null);
   const dragged = useRef(false);
 
@@ -281,6 +286,7 @@ export default function Board() {
     setMode(start.mode);
     setAdvTyped(start.adv);
     setAdv(start.adv);
+    setFilters(start.filters);
     if (activeCount(start.adv)) setShowAdv(true);
     setReady(true);
   }, []);
@@ -297,13 +303,14 @@ export default function Board() {
 
   useEffect(() => {
     setPage(1);
-  }, [query, mode, adv]);
+  }, [query, mode, adv, filters]);
 
   function baseParams() {
     const params = new URLSearchParams({ q: query, mode, sort: sortKey, dir: sortDir });
     for (const [key, value] of Object.entries(adv)) {
       if (String(value).trim() !== "") params.set(key, String(value).trim());
     }
+    for (const [key, value] of Object.entries(filters)) params.set("c_" + key, value);
     return params;
   }
 
@@ -315,9 +322,10 @@ export default function Board() {
     for (const [key, value] of Object.entries(adv)) {
       if (String(value).trim() !== "") shown.set(key, String(value).trim());
     }
+    for (const [key, value] of Object.entries(filters)) shown.set("c_" + key, value);
     const text = shown.toString();
     window.history.replaceState(null, "", text ? "?" + text : window.location.pathname);
-  }, [ready, query, mode, adv]);
+  }, [ready, query, mode, adv, filters]);
 
   useEffect(() => {
     if (!ready) return;
@@ -335,7 +343,7 @@ export default function Board() {
         if (err.name !== "AbortError") setLoading(false);
       });
     return () => controller.abort();
-  }, [ready, query, mode, adv, sortKey, sortDir, page]);
+  }, [ready, query, mode, adv, filters, sortKey, sortDir, page]);
 
   function onSort(key) {
     if (sortKey === key) setSortDir(sortDir === "asc" ? "desc" : "asc");
@@ -385,7 +393,18 @@ export default function Board() {
     setAdvTyped((current) => ({ ...current, from: isoDay(start), to: isoDay(today) }));
   }
 
+  function setFilter(key, value) {
+    setFilters((current) => {
+      const next = { ...current };
+      if (value) next[key] = value;
+      else delete next[key];
+      return next;
+    });
+    setOpenFilter(null);
+  }
+
   function clearAll() {
+    setFilters({});
     setAdvTyped(EMPTY_ADV);
     setAdv(EMPTY_ADV);
     setTyped("");
@@ -422,6 +441,9 @@ export default function Board() {
         <button type="button" className={showColumns ? "on" : ""} onClick={() => setShowColumns(!showColumns)} aria-expanded={showColumns}>
           სვეტები {showColumns ? "▴" : "▾"}
         </button>
+        {Object.keys(filters).length ? (
+          <button type="button" className="clear-filters" onClick={() => setFilters({})}>ფილტრების მოხსნა ({Object.keys(filters).length}) ✕</button>
+        ) : null}
         <span className="count">{loading ? "..." : data?.total}</span>
       </div>
       {showColumns ? (
@@ -546,6 +568,19 @@ export default function Board() {
                       {column.label}
                       {sortKey === column.key ? (sortDir === "asc" ? " ↑" : " ↓") : ""}
                     </button>
+                    <button
+                      type="button"
+                      className={filters[column.key] ? "filter-button on" : "filter-button"}
+                      aria-label={"ფილტრი: " + column.label}
+                      title={filters[column.key] ? "ფილტრი ჩართულია" : "ფილტრი"}
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onClick={(event) => {
+                        const { left, bottom } = event.currentTarget.closest("th").getBoundingClientRect();
+                        setOpenFilter(openFilter?.key === column.key ? null : { key: column.key, left, bottom });
+                      }}
+                    >
+                      <svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M1 1.5h10L7.2 6.2v4.3L4.8 9V6.2z" /></svg>
+                    </button>
                     <span className="col-grip" title="გადაათრიე სიგანის შესაცვლელად" onPointerDown={(event) => startResize(event, column.key)} />
                   </th>
                 ))}
@@ -573,6 +608,7 @@ export default function Board() {
               ))}
             </tbody>
           </table>
+          {data && !loading && !rows.length ? <p className="none">ამ პირობებით ტენდერი ვერ მოიძებნა.</p> : null}
           {data && data.pages > 1 ? (
             <div className="pager">
               <button type="button" disabled={page <= 1} onClick={() => setPage(page - 1)}>წინა</button>
@@ -581,6 +617,23 @@ export default function Board() {
             </div>
           ) : null}
         </div>
+        {openFilter ? (
+          <ColumnFilter
+            key={openFilter.key}
+            column={COLUMNS.find((column) => column.key === openFilter.key)}
+            anchor={openFilter}
+            value={filters[openFilter.key] || ""}
+            params={baseParams()}
+            sort={sortKey === openFilter.key ? sortDir : ""}
+            onSort={(dir) => {
+              setSortKey(openFilter.key);
+              setSortDir(dir);
+              setOpenFilter(null);
+            }}
+            onApply={(value) => setFilter(openFilter.key, value)}
+            onClose={() => setOpenFilter(null)}
+          />
+        ) : null}
         {selected ? <Detail tender={selected} onClose={() => setSelected(null)} /> : null}
       </div>
     </div>

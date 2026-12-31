@@ -2,6 +2,7 @@ import fs from "fs";
 import path from "path";
 import zlib from "zlib";
 import { haystackOf, matches, normalize } from "../../../lib/search.js";
+import { applyColumnFilters, columnFilters, FILTER_KEYS, listValues } from "../../../lib/columns.js";
 
 export const dynamic = "force-dynamic";
 
@@ -484,6 +485,9 @@ function filterSummary(params) {
     const value = (params.get(key) || "").trim();
     if (value) parts.push(label + ": " + value);
   }
+  const names = { number: "ნომერი", source: "საიტი", theme: "თემა", status: "სტატუსი", date: "თარიღი", buyer: "შემსყიდველი", amount: "თანხა", participants: "მონაწილეები", winner: "გამარჯვებული" };
+  const filtered = columnFilters(params).map(({ key, term }) => names[key] + (term ? ` („${term}“)` : ""));
+  if (filtered.length) parts.push("სვეტების ფილტრი: " + filtered.join(", "));
   return parts.length ? "ფილტრი — " + parts.join("; ") : "ყველა ტენდერი";
 }
 
@@ -566,6 +570,8 @@ async function supabaseRead(request) {
   });
 }
 
+const columnTools = { amountNumber, fold, companyQuery, themeText: (tender) => fieldText(tender, "theme") };
+
 export async function GET(request) {
   const params = new URL(request.url).searchParams;
   if (params.get("suggest")) {
@@ -573,7 +579,9 @@ export async function GET(request) {
   }
   const q = normalize(params.get("q") || "");
   const adv = advancedFrom(params);
-  if (!q && !adv.active) {
+  const valuesKey = FILTER_KEYS.includes(params.get("values")) ? params.get("values") : "";
+  const filters = columnFilters(params).filter((filter) => filter.key !== valuesKey);
+  if (!q && !adv.active && !filters.length && !valuesKey) {
     try {
       const live = await supabaseRead(request);
       if (live) return live;
@@ -592,6 +600,11 @@ export async function GET(request) {
   else if (mode === "done") rows = rows.filter((tender) => !tender.ongoing);
   if (q) rows = rows.filter((tender) => fieldMatches(textOf(tender), q) || companyMatches(fieldText(tender, "company"), q));
   if (adv.active) rows = rows.filter((tender) => advancedMatch(tender, adv));
+  rows = applyColumnFilters(rows, filters, columnTools);
+  if (valuesKey) {
+    const ticked = new Set((params.get("ticked") || "").split("."));
+    return Response.json(listValues(rows, valuesKey, params.get("term") || "", ticked, columnTools));
+  }
   rows = rows.slice().sort((a, b) => {
     if (sort === "date") return (parseDate(a.announced) - parseDate(b.announced)) * dir;
     if (sort === "amount") return ((amountNumber(a.amount) || 0) - (amountNumber(b.amount) || 0)) * dir;
