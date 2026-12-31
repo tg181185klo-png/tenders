@@ -14,6 +14,47 @@ const COLUMNS = [
   { key: "winner", label: "გამარჯვებული" },
 ];
 
+// Relative widths used until the person drags a column edge; after that widths are in pixels.
+const WEIGHTS = { number: 9, source: 7, theme: 34, status: 11, date: 7, buyer: 11, amount: 8, participants: 6, winner: 7 };
+const COLUMN_MIN = 50;
+const LAYOUT_KEY = "tenderColumns";
+const DEFAULT_LAYOUT = { order: COLUMNS.map((column) => column.key), hidden: [], widths: null };
+
+function readLayout() {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(LAYOUT_KEY) || "null");
+    if (!saved || !Array.isArray(saved.order)) return DEFAULT_LAYOUT;
+    const known = DEFAULT_LAYOUT.order;
+    const order = [...new Set(saved.order.filter((key) => known.includes(key)))];
+    for (const key of known) if (!order.includes(key)) order.push(key);
+    const hidden = (Array.isArray(saved.hidden) ? saved.hidden : []).filter((key) => known.includes(key));
+    let widths = null;
+    if (saved.widths && typeof saved.widths === "object") {
+      widths = {};
+      for (const key of known) {
+        const value = Number(saved.widths[key]);
+        if (Number.isFinite(value) && value >= COLUMN_MIN) widths[key] = value;
+      }
+    }
+    return { order, hidden: hidden.length < known.length ? hidden : [], widths };
+  } catch {
+    return DEFAULT_LAYOUT;
+  }
+}
+
+function saveLayout(layout) {
+  try {
+    window.localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout));
+  } catch {}
+}
+
+function moveKey(order, key, target, after) {
+  if (key === target) return order;
+  const next = order.filter((item) => item !== key);
+  next.splice(next.indexOf(target) + (after ? 1 : 0), 0, key);
+  return next;
+}
+
 function cell(tender, key) {
   return String(rawCell(tender, key) ?? "").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
 }
@@ -29,6 +70,35 @@ function rawCell(tender, key) {
   if (key === "participants") return (tender.bids || []).map((bid) => bid.name).filter(Boolean).join(", ") || tender.participantsNote || "";
   if (key === "winner") return (tender.winners || []).map((winner) => winner.name).filter(Boolean).join(", ");
   return "";
+}
+
+function decode(value) {
+  return cell({ number: String(value || "") }, "number").replace(/\s+/g, " ").trim();
+}
+
+// What the tender is about, then its official category (without the numeric code) as a second line.
+function topicOf(tender) {
+  const category = decode(tender.cpv || tender.title).replace(/(^|,\s*)\d{8}(-\d)?\s*[-–:]?\s*/g, "$1").replace(/\s+,/g, ",");
+  const text = decode(tender.description);
+  const tags = (tender.themes || []).filter((theme) => theme && theme !== "სხვა");
+  return { main: text || category || tags.join(", ") || "—", category: text && category !== text ? category : "", tags };
+}
+
+function Topic({ tender }) {
+  const { main, category, tags } = topicOf(tender);
+  return (
+    <div className="topic">
+      <div className="topic-main">{main}</div>
+      {category || tags.length ? (
+        <div className="topic-sub">
+          {tags.map((tag) => (
+            <span key={tag} className="tag">{tag}</span>
+          ))}
+          {category}
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 const TEXT_FIELDS = [
@@ -107,6 +177,102 @@ export default function Board() {
   const [data, setData] = useState(null);
   const [selected, setSelected] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [layout, setLayout] = useState(DEFAULT_LAYOUT);
+  const [showColumns, setShowColumns] = useState(false);
+  const [drop, setDrop] = useState(null);
+  const headRow = useRef(null);
+  const dragged = useRef(false);
+
+  useEffect(() => {
+    setLayout(readLayout());
+  }, []);
+
+  function changeLayout(change) {
+    setLayout((current) => {
+      const next = { ...current, ...change(current) };
+      saveLayout(next);
+      return next;
+    });
+  }
+
+  function trackPointer(move, stop) {
+    const end = (event) => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
+      document.body.classList.remove("resizing", "moving");
+      stop(event);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
+  }
+
+  function startResize(event, key) {
+    event.preventDefault();
+    event.stopPropagation();
+    const widths = { ...(layout.widths || {}) };
+    for (const th of headRow.current.children) widths[th.dataset.key] = Math.round(th.getBoundingClientRect().width);
+    const from = { x: event.clientX, width: widths[key] };
+    document.body.classList.add("resizing");
+    trackPointer(
+      (e) => {
+        widths[key] = Math.max(COLUMN_MIN, Math.round(from.width + e.clientX - from.x));
+        setLayout((current) => ({ ...current, widths: { ...widths } }));
+      },
+      () => changeLayout(() => ({ widths: { ...widths } }))
+    );
+  }
+
+  function startMove(event, key) {
+    dragged.current = false;
+    if (event.button !== 0 || event.pointerType === "touch") return;
+    const startX = event.clientX;
+    let target = null;
+    trackPointer(
+      (e) => {
+        if (!dragged.current && Math.abs(e.clientX - startX) < 6) return;
+        dragged.current = true;
+        document.body.classList.add("moving");
+        const heads = [...headRow.current.children];
+        const over =
+          heads.find((th) => e.clientX < th.getBoundingClientRect().right) || heads[heads.length - 1];
+        const box = over.getBoundingClientRect();
+        target = { key: over.dataset.key, after: e.clientX > box.left + box.width / 2, moving: key };
+        setDrop(target);
+      },
+      (e) => {
+        setDrop(null);
+        if (e.type === "pointerup" && dragged.current && target) {
+          changeLayout((current) => ({ order: moveKey(current.order, key, target.key, target.after) }));
+        }
+      }
+    );
+  }
+
+  function shiftColumn(key, step) {
+    changeLayout((current) => {
+      const target = current.order[current.order.indexOf(key) + step];
+      return target ? { order: moveKey(current.order, key, target, step > 0) } : {};
+    });
+  }
+
+  function toggleColumn(key) {
+    changeLayout((current) => {
+      if (current.hidden.includes(key)) return { hidden: current.hidden.filter((item) => item !== key) };
+      if (current.hidden.length >= current.order.length - 1) return {};
+      return { hidden: [...current.hidden, key] };
+    });
+  }
+
+  const ordered = layout.order.map((key) => COLUMNS.find((column) => column.key === key));
+  const columns = ordered.filter((column) => !layout.hidden.includes(column.key));
+  const weightSum = columns.reduce((sum, column) => sum + WEIGHTS[column.key], 0);
+  const pixels = (key) => layout.widths[key] || WEIGHTS[key] * 13;
+  const columnWidth = (key) => (layout.widths ? pixels(key) + "px" : (WEIGHTS[key] / weightSum) * 100 + "%");
+  const tableStyle = layout.widths
+    ? { width: columns.reduce((sum, column) => sum + pixels(column.key), 0), minWidth: 0 }
+    : undefined;
 
   useEffect(() => {
     const start = readUrl();
@@ -253,8 +419,31 @@ export default function Board() {
         <button type="button" className={showAdv || advCount ? "adv-toggle on" : "adv-toggle"} onClick={() => setShowAdv(!showAdv)} aria-expanded={showAdv}>
           გაფართოებული ძიება{advCount ? ` (${advCount})` : ""} {showAdv ? "▴" : "▾"}
         </button>
+        <button type="button" className={showColumns ? "on" : ""} onClick={() => setShowColumns(!showColumns)} aria-expanded={showColumns}>
+          სვეტები {showColumns ? "▴" : "▾"}
+        </button>
         <span className="count">{loading ? "..." : data?.total}</span>
       </div>
+      {showColumns ? (
+        <section className="adv columns" aria-label="სვეტები">
+          <div className="column-list">
+            {ordered.map((column, index) => (
+              <div key={column.key} className="column-item">
+                <label>
+                  <input type="checkbox" checked={!layout.hidden.includes(column.key)} onChange={() => toggleColumn(column.key)} />
+                  {column.label}
+                </label>
+                <button type="button" disabled={index === 0} onClick={() => shiftColumn(column.key, -1)} aria-label={column.label + " — წინ"}>◂</button>
+                <button type="button" disabled={index === ordered.length - 1} onClick={() => shiftColumn(column.key, 1)} aria-label={column.label + " — უკან"}>▸</button>
+              </div>
+            ))}
+          </div>
+          <div className="adv-foot">
+            <p>სვეტის გადასაადგილებლად გადაათრიე მისი სათაური, სიგანის შესაცვლელად — სათაურის მარჯვენა კიდე. არჩევანი ამ ბრაუზერში ინახება.</p>
+            <button type="button" className="clear" onClick={() => changeLayout(() => DEFAULT_LAYOUT)}>საწყისზე დაბრუნება</button>
+          </div>
+        </section>
+      ) : null}
       {showAdv ? (
         <section className="adv" aria-label="გაფართოებული ძიება">
           <div className="adv-grid">
@@ -326,20 +515,38 @@ export default function Board() {
       ) : null}
       <div className="layout">
         <div className="wrap">
-          <table>
+          <table style={tableStyle}>
             <colgroup>
-              {COLUMNS.map((column) => (
-                <col key={column.key} />
+              {columns.map((column) => (
+                <col key={column.key} style={{ width: columnWidth(column.key) }} />
               ))}
             </colgroup>
             <thead>
-              <tr>
-                {COLUMNS.map((column) => (
-                  <th key={column.key}>
-                    <button type="button" className={sortKey === column.key ? "sort on" : "sort"} onClick={() => onSort(column.key)}>
+              <tr ref={headRow}>
+                {columns.map((column) => (
+                  <th
+                    key={column.key}
+                    data-key={column.key}
+                    className={
+                      drop && drop.key === column.key && drop.moving !== column.key
+                        ? drop.after ? "drop-after" : "drop-before"
+                        : drop && drop.moving === column.key ? "moving" : ""
+                    }
+                    onPointerDown={(event) => startMove(event, column.key)}
+                  >
+                    <button
+                      type="button"
+                      className={sortKey === column.key ? "sort on" : "sort"}
+                      title="დააჭირე დასალაგებლად, გადაათრიე გადასაადგილებლად"
+                      onClick={() => {
+                        if (dragged.current) dragged.current = false;
+                        else onSort(column.key);
+                      }}
+                    >
                       {column.label}
                       {sortKey === column.key ? (sortDir === "asc" ? " ↑" : " ↓") : ""}
                     </button>
+                    <span className="col-grip" title="გადაათრიე სიგანის შესაცვლელად" onPointerDown={(event) => startResize(event, column.key)} />
                   </th>
                 ))}
               </tr>
@@ -347,12 +554,14 @@ export default function Board() {
             <tbody>
               {rows.map((tender) => (
                 <tr key={tender.id} className={selected && selected.id === tender.id ? "picked" : ""} onClick={() => setSelected(tender)}>
-                  {COLUMNS.map((column) => (
-                    <td key={column.key} title={cell(tender, column.key)}>
+                  {columns.map((column) => (
+                    <td key={column.key} className={"c-" + column.key + (cell(tender, column.key) ? "" : " empty")} title={cell(tender, column.key)}>
                       {column.key === "number" ? (
                         <a href={tender.link} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()}>
                           {cell(tender, column.key)}
                         </a>
+                      ) : column.key === "theme" ? (
+                        <Topic tender={tender} />
                       ) : column.key === "status" ? (
                         <span className={tender.ongoing ? "pill open" : "pill done"}>{cell(tender, column.key) || "—"}</span>
                       ) : (
@@ -404,6 +613,7 @@ function clampWidth(width) {
 function Detail({ tender, onClose }) {
   const [width, setWidth] = useState(DETAIL_DEFAULT);
   const drag = useRef(null);
+  const topic = topicOf(tender);
 
   useEffect(() => {
     setWidth(clampWidth(readWidth()));
@@ -463,7 +673,8 @@ function Detail({ tender, onClose }) {
         <button type="button" className="close" onClick={printDetail}>ბეჭდვა</button>
         <button type="button" className="close" onClick={onClose}>დახურვა</button>
       </div>
-      <h2>{tender.title || tender.number}</h2>
+      <h2 className="detail-topic">{topic.main}</h2>
+      {topic.category ? <p className="detail-category">{topic.category}</p> : null}
       <p><a href={tender.link} target="_blank" rel="noreferrer">ტენდერის გვერდი</a></p>
       <dl>
         <dt>ნომერი</dt><dd>{tender.number}</dd>
@@ -473,9 +684,9 @@ function Detail({ tender, onClose }) {
         <dt>ვადა</dt><dd>{tender.deadline || "—"}</dd>
         <dt>შემსყიდველი</dt><dd>{tender.buyer || "—"}</dd>
         <dt>თანხა</dt><dd>{tender.amount || "—"}</dd>
-        <dt>თემა</dt><dd>{(tender.themes || []).join(", ")}</dd>
+        {topic.tags.length ? <><dt>თემა</dt><dd>{topic.tags.join(", ")}</dd></> : null}
       </dl>
-      {tender.description ? <p className="desc">{tender.description}</p> : null}
+      {tender.description && topic.main.length > 120 ? <p className="desc">{tender.description}</p> : null}
       <h3>მონაწილეები</h3>
       {(tender.bids || []).length ? (
         <ul>
